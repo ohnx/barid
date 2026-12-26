@@ -31,21 +31,30 @@ void serworker_process(struct serworker *self, struct mail *mail) {
     SPF_response_t *spf_response = NULL;
 
     /* ip info */
-    if (mail->extra.origin_ip.ss_family == AF_INET6)
-        inet_ntop(AF_INET6, &(((struct sockaddr_in6 *)&(mail->extra.origin_ip))->sin6_addr), ip, 46);
-    else
-        inet_ntop(AF_INET, &(((struct sockaddr_in *)&(mail->extra.origin_ip))->sin_addr), ip, 46);
-    getnameinfo((struct sockaddr *)(&(mail->extra.origin_ip)), sizeof(mail->extra.origin_ip), hst, sizeof(hst), NULL, 0, 0);
+    if (mail->extra.origin_ip.ss_family == AF_INET6) {
+        if (!inet_ntop(AF_INET6, &(((struct sockaddr_in6 *)&(mail->extra.origin_ip))->sin6_addr), ip, 46))
+            strcpy(ip, "?");
+    } else if (mail->extra.origin_ip.ss_family == AF_INET) {
+        if (!inet_ntop(AF_INET, &(((struct sockaddr_in *)&(mail->extra.origin_ip))->sin_addr), ip, 46))
+            strcpy(ip, "?");
+    } else {
+        strcpy(ip, "?");
+    }
+    if (getnameinfo((struct sockaddr *)(&(mail->extra.origin_ip)), sizeof(mail->extra.origin_ip), hst, sizeof(hst), NULL, 0, 0))
+        strcpy(hst, ip);
 
     /* check SPF */
     if (self->sconf->spf_server) {
         spf_request = SPF_request_new(self->sconf->spf_server);
+        if (!spf_request) goto spf_fail;
 
         /* set the right ip */
         if (mail->extra.origin_ip.ss_family == AF_INET) {
             if (SPF_request_set_ipv4(spf_request,
                                     ((struct sockaddr_in *)&(mail->extra.origin_ip))->sin_addr))
                 goto spf_fail;
+        } else if (mail->extra.origin_ip.ss_family != AF_INET6) {
+            goto spf_fail;
         } else if (!strncmp(ip, "::ffff:", 7)) {
             if (SPF_request_set_ipv4_str(spf_request, ip+7))
                 goto spf_fail;
@@ -63,7 +72,7 @@ void serworker_process(struct serworker *self, struct mail *mail) {
         SPF_request_query_mailfrom(spf_request, &spf_response);
 
         /* check the results */
-        if (SPF_response_result(spf_response) != SPF_RESULT_PASS) {
+        if (!spf_response || SPF_response_result(spf_response) != SPF_RESULT_PASS) {
             goto spf_fail;
         }
     }

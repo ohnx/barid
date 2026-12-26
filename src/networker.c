@@ -38,8 +38,9 @@ void networker_drop(struct client *client) {
 
 /*
  * handle one epoll event for a client. returns NW_KEEP if the client should
- * be re-armed in epoll, NW_CLOSE if it should be dropped, or NW_EXIT if the
- * worker should stop.
+ * be re-armed in epoll, or NW_CLOSE if it should be dropped. (NW_EXIT, stop
+ * the worker, is never returned: nothing a client does should stop a worker
+ * that is serving everyone else.)
  */
 enum nw_result networker_process(struct networker *self, struct client *client, uint32_t events) {
     struct mail *email_tmp;
@@ -152,11 +153,13 @@ next_line:
             /* set using ssl or not */
             if (client->ssl) mail_setattr(client->mail, SSL_USED, NULL);
 
-            /* set remote address */
-            mail_setattr(client->mail, REMOTE_ADDR, (const char *)&(client->cfd));
-
-            /* deliver this mail */
-            if (serworker_deliver(self->pfd, client->mail)) {
+            /* set remote address (needed for SPF and the log), then
+             * deliver this mail */
+            if (mail_setattr(client->mail, REMOTE_ADDR, (const char *)&(client->cfd))) {
+                logger_log(WARN, "Could not get the address of a client!");
+                mail_destroy(client->mail);
+                lc = 451;
+            } else if (serworker_deliver(self->pfd, client->mail)) {
                 logger_log(WARN, "Failed to queue mail for delivery!");
                 mail_destroy(client->mail);
                 lc = 451;
@@ -273,7 +276,10 @@ next_line:
             /* update state */
             client->state = S_MAIL;
             break;
-        default: logger_log(ERR, "Uncaught exception "__FILE__ ":" xstr(__LINE__) " in " MAILVER); goto end;
+        default:
+            /* a bug, but not a reason to stop serving everyone else */
+            logger_log(ERR, "Uncaught exception "__FILE__ ":" xstr(__LINE__) " in " MAILVER);
+            lc = 451; break;
         }
         break;
     case V_STLS:
@@ -313,7 +319,10 @@ next_line:
             lc = 250;
             /* update state */
             client->state = S_RCPT; break;
-        default: logger_log(ERR, "Uncaught exception "__FILE__ ":" xstr(__LINE__) " in " MAILVER); goto end;
+        default:
+            /* a bug, but not a reason to stop serving everyone else */
+            logger_log(ERR, "Uncaught exception "__FILE__ ":" xstr(__LINE__) " in " MAILVER);
+            lc = 451; break;
         }
         break;
     case V_RCPT:
@@ -339,7 +348,10 @@ next_line:
             lc = 250;
             /* update state */
             client->state = S_DATA; break;
-        default: logger_log(ERR, "Uncaught exception "__FILE__ ":" xstr(__LINE__) " in " MAILVER); goto end;
+        default:
+            /* a bug, but not a reason to stop serving everyone else */
+            logger_log(ERR, "Uncaught exception "__FILE__ ":" xstr(__LINE__) " in " MAILVER);
+            lc = 451; break;
         }
         break;
     case V_DATA:
@@ -413,9 +425,6 @@ parsing_done:
 
 next_evt:
     return NW_KEEP;
-
-end:
-    return NW_EXIT;
 
 client_cleanup:
     return NW_CLOSE;

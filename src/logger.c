@@ -17,6 +17,8 @@ void logger_log(enum logger_level level, const char *fmt, ...) {
     static time_t t;
     static struct tm *tm;
     static pthread_mutex_t logger_mutex = PTHREAD_MUTEX_INITIALIZER;
+    static char msg[1024];
+    char *p;
 
     /* lock the mutex for stderr */
     pthread_mutex_lock(&logger_mutex);
@@ -35,11 +37,15 @@ void logger_log(enum logger_level level, const char *fmt, ...) {
     /* time */
     fprintf(stderr, "[%04d-%02d-%02d %02d:%02d:%02d] ", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec);
 
-    /* user-defined string */
+    /* user-defined string. it can contain things clients sent (addresses,
+     * host names), so make sure nothing in it can fake a log line or send
+     * escape sequences to a terminal */
     va_start(args, fmt);
-    vfprintf(stderr, fmt, args);
+    vsnprintf(msg, sizeof(msg), fmt, args);
     va_end(args);
-    fprintf(stderr, "\n");
+    for (p = msg; *p; p++)
+        if ((unsigned char)*p < 0x20 || *p == 0x7f) *p = '?';
+    fprintf(stderr, "%s\n", msg);
 
     /* unlock */
     pthread_mutex_unlock(&logger_mutex);

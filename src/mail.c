@@ -90,6 +90,8 @@ int mail_setattr(struct mail *email, enum mail_attr attr, const char *data) {
     case FROMS:
         /* ensure there is a server (if not, return error) */
         if (data_len == 0) return MAIL_ERROR_PARSE;
+        for (i = 0; i < data_len; i++)
+            if ((unsigned char)data[i] < 0x20 || data[i] == 0x7f) return MAIL_ERROR_PARSE;
 
         /* copy the data */
         if (email->froms_v) {
