@@ -4,6 +4,8 @@
 #include <stdlib.h>
 /* memcpy(), etc. */
 #include <string.h>
+/* strncasecmp() */
+#include <strings.h>
 /* getpeername() */
 #include <sys/socket.h>
 /* time(), etc. */
@@ -71,6 +73,7 @@ int mail_reset(struct mail *email) {
     /* clear to */
     email->to_v[0] = '\0';
     email->to_c = 0;
+    email->to_n = 0;
     /* clear data */
     email->data_v[0] = '\0';
     email->data_c = 0;
@@ -79,8 +82,8 @@ int mail_reset(struct mail *email) {
 
 int mail_setattr(struct mail *email, enum mail_attr attr, const char *data) {
     int data_len, i, t;
-    if (data)
-        data_len = strlen(data);
+    const char *at;
+    data_len = data ? strlen(data) : 0;
     t = 0;
 
     switch(attr) {
@@ -105,18 +108,23 @@ int mail_setattr(struct mail *email, enum mail_attr attr, const char *data) {
         return MAIL_ERROR_NONE;
     case FROM:
         /* ensure brackets around email (if not, return error) */
-        if (!(*data == '<' && data[data_len-1] == '>')) return MAIL_ERROR_PARSE;
-        
+        if (!data || data_len < 2 || !(*data == '<' && data[data_len-1] == '>')) return MAIL_ERROR_PARSE;
 
-        /* ensure exactly at least one @ symbol present */
+        /* ensure at least one @ symbol present */
+        at = NULL;
         for (i = 0; i < data_len; i++) {
-            if (data[i] == '@') t++;
-            /* Newlines are not allowed in the mail FROM */
-            if (data[i] == '\n') return MAIL_ERROR_INVALIDEMAIL;
+            if (data[i] == '@') { t++; at = data + i; }
+            /* No newlines or other control characters: the address goes
+             * into the mbox "From " line and the logs */
+            if ((unsigned char)data[i] < 0x20 || data[i] == 0x7f) return MAIL_ERROR_INVALIDEMAIL;
         }
         if (t < 1) return MAIL_ERROR_PARSE;
 
+        /* and a domain after the last one, for SPF */
+        if (at == data + data_len - 2) return MAIL_ERROR_PARSE;
+
         /* for a FROM email, that's all the checking we will do. */
+        free(email->from_v);
         email->from_c = data_len - 1; /* subtract the '<' and '>', but add '\0' */
         email->from_v = malloc(email->from_c);
 
@@ -149,100 +157,141 @@ int mail_setattr(struct mail *email, enum mail_attr attr, const char *data) {
     }
 }
 
-static int mail_checkinlist(const char *str, char *list, size_t len) {
-    char *ptr = list, *start = list;
+/* is s[0..len) exactly one of the space-separated words in list? */
+static int mail_inlist(const char *s, size_t len, const char *list, int icase) {
+    const char *p = list;
+    size_t n;
 
-    /* loop through hostnames in server_hostname */
-    do {
-        if (*ptr == ' ') {
-            /* found end of hostname */
-            *ptr = '\0';
-
-            /* return if equal */
-            if (!strncmp(str, start, len)) {
-                *ptr = ' ';
-                return 1;
-            }
-
-            /* not equal, keep searching */
-            start = ptr + 1;
-            *ptr = ' ';
-        }
-    } while (*(ptr++) != '\0');
-
-    /* need to backtrack if we went over the string end */
-    if (*(ptr-1) == '\0') ptr--;
-
-    /* last chance, maybe the last hostname is the right one */
-    if (!strncmp(str, start, len)) return 1;
+    while (*p) {
+        n = strcspn(p, " \t");
+        if (n && n == len && !(icase ? strncasecmp(p, s, n) : strncmp(p, s, n)))
+            return 1;
+        p += n;
+        p += strspn(p, " \t");
+    }
 
     return 0;
 }
 
+static int mail_isalnum(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+}
+
+/*
+ * work out the mailbox for a local part: drop a "(comment)" at either end and
+ * anything after a '+', then make sure what is left is safe to use as a file
+ * name in the delivery directory: 1-64 of [A-Za-z0-9._-], starting with a
+ * letter or digit (so no "..", no dotfiles, no '/').
+ */
+static int mail_mailbox_n(const char *local, size_t len, char *out, size_t outsz) {
+    const char *end = local + len, *p;
+    size_t i, n;
+
+    /* leading comment */
+    if (local < end && *local == '(' && (p = memchr(local, ')', len)) != NULL)
+        local = p + 1;
+
+    /* trailing comment */
+    if (local < end && end[-1] == ')' && (p = memchr(local, '(', end - local)) != NULL)
+        end = p;
+
+    /* +detail */
+    if ((p = memchr(local, '+', end - local)) != NULL)
+        end = p;
+
+    n = end - local;
+    if (n == 0 || n > MAIL_MAILBOX_MAX || n >= outsz || !mail_isalnum(*local))
+        return -1;
+    for (i = 1; i < n; i++)
+        if (!mail_isalnum(local[i]) && local[i] != '.' && local[i] != '_' && local[i] != '-')
+            return -1;
+
+    memcpy(out, local, n);
+    out[n] = '\0';
+    return 0;
+}
+
+int mail_mailbox(const char *addr, char *out, size_t outsz) {
+    const char *at = strrchr(addr, '@');
+    if (!at) return -1;
+    return mail_mailbox_n(addr, at - addr, out, outsz);
+}
+
 int mail_addattr(struct mail *email, enum mail_attr attr, const char *data) {
-    int data_len, i;
-    const char *atpos;
-    data_len = strlen(data) + 1;
-    atpos = NULL;
+    size_t len, i;
+    const char *addr, *at;
+    char mailbox[MAIL_MAILBOX_MAX + 1], other[MAIL_MAILBOX_MAX + 1];
 
-    switch(attr) {
-    case TO:
-        /* ensure brackets around email (if not, return error) */
-        if (!(*data == '<' && data[data_len-2] == '>')) return MAIL_ERROR_PARSE;
-
-        /* ensure valid TO address */
-        /* starting with a dot is not allowed */
-        if (data[1] == '.') return MAIL_ERROR_INVALIDEMAIL;
-        for (i = 0; i < data_len-1; i++) {
-            if (data[i] == '@') atpos = data + i;
-            /* forward slashes not allowed */
-            if (data[i] == '/') return MAIL_ERROR_INVALIDEMAIL;
-        }
-        if (atpos == NULL) return MAIL_ERROR_PARSE;
-        if (atpos-data == 1) return MAIL_ERROR_INVALIDEMAIL;
-
-        /* ensure valid domain (*allowed_hosts = '*' = wildcard) */
-        if (*allowed_hosts != '*' && !mail_checkinlist(atpos+1, allowed_hosts, data_len-(atpos-data)-3)) {
-            return MAIL_ERROR_USRNOTLOCAL;
-        }
-
-        /* ensure valid account (*allowed_accounts = '*' = wildcard) */
-        if (*allowed_accounts != '*' && !mail_checkinlist(data+1, allowed_accounts, atpos-data-1)) {
-            return MAIL_ERROR_USRNOTLOCAL;
-        }
-
-        /* check there's enough room for this address */
-        while (((email->extra).to_total_len) < (email->to_c + data_len)) {
-            void *x;
-            int new_len = (email->extra).to_total_len * 2;
-
-            /* ensure max bounds for memory allocation */
-            if (new_len > MAIL_MAX_TO_C)
-                return MAIL_ERROR_RCPTMAX;
-
-            /* reallocation + error checking; only record the new size once
-             * the buffer really is that big */
-            x = realloc(email->to_v, new_len);
-            if (!x) return MAIL_ERROR_OOM;
-            email->to_v = (char *)x;
-            (email->extra).to_total_len = new_len;
-        }
-
-        /* copy the data, omitting the start '<' and end '\0' */
-        memcpy(email->to_v + email->to_c, data + 1, data_len - 2);
-
-        /* replace end '>' with '\0' */
-        email->to_v[email->to_c + data_len - 3] = 0;
-
-        /* update bytes used */
-        email->to_c += data_len - 2;
-
-        /* no error */
-        return MAIL_ERROR_NONE;
-    default:
+    if (attr != TO) {
         /* should be calling mail_setattr() */
         return MAIL_ERROR_PROGRAM;
     }
+
+    /* ensure brackets around email (if not, return error) */
+    len = strlen(data);
+    if (len < 2 || data[0] != '<' || data[len - 1] != '>') return MAIL_ERROR_PARSE;
+    addr = data + 1;
+    len -= 2;
+
+    /* no control characters: addresses end up in logs and file names */
+    at = NULL;
+    for (i = 0; i < len; i++) {
+        if ((unsigned char)addr[i] < 0x20 || addr[i] == 0x7f) return MAIL_ERROR_PARSE;
+        if (addr[i] == '@') at = addr + i;
+    }
+
+    /* local@domain, both non-empty (split at the last '@') */
+    if (at == NULL || at == addr || at == addr + len - 1) return MAIL_ERROR_PARSE;
+
+    /* ensure valid domain (*allowed_hosts = '*' = wildcard); domains are
+     * case-insensitive */
+    if (*allowed_hosts != '*' &&
+        !mail_inlist(at + 1, addr + len - (at + 1), allowed_hosts, 1)) {
+        return MAIL_ERROR_USRNOTLOCAL;
+    }
+
+    /* the local part must map to a mailbox we can safely deliver to */
+    if (mail_mailbox_n(addr, at - addr, mailbox, sizeof(mailbox)))
+        return MAIL_ERROR_USRNOTLOCAL;
+
+    /* ensure valid account (*allowed_accounts = '*' = wildcard) */
+    if (*allowed_accounts != '*' &&
+        !mail_inlist(mailbox, strlen(mailbox), allowed_accounts, 0)) {
+        return MAIL_ERROR_USRNOTLOCAL;
+    }
+
+    /* each mailbox gets one copy, however many ways it is addressed */
+    for (i = 0; i < (size_t)email->to_c; i += strlen(email->to_v + i) + 1) {
+        if (!mail_mailbox(email->to_v + i, other, sizeof(other)) && !strcmp(mailbox, other))
+            return MAIL_ERROR_NONE;
+    }
+    if (email->to_n >= MAIL_MAX_RCPT) return MAIL_ERROR_RCPTMAX;
+
+    /* check there's enough room for this address */
+    while ((size_t)((email->extra).to_total_len) < (size_t)email->to_c + len + 1) {
+        void *x;
+        int new_len = (email->extra).to_total_len * 2;
+
+        /* ensure max bounds for memory allocation */
+        if (new_len > MAIL_MAX_TO_C)
+            return MAIL_ERROR_RCPTMAX;
+
+        /* reallocation + error checking; only record the new size once
+         * the buffer really is that big */
+        x = realloc(email->to_v, new_len);
+        if (!x) return MAIL_ERROR_OOM;
+        email->to_v = (char *)x;
+        (email->extra).to_total_len = new_len;
+    }
+
+    /* store "local@domain\0" */
+    memcpy(email->to_v + email->to_c, addr, len);
+    email->to_v[email->to_c + len] = '\0';
+    email->to_c += len + 1;
+    email->to_n++;
+
+    /* no error */
+    return MAIL_ERROR_NONE;
 }
 
 int mail_appenddata(struct mail *email, const char *data) {

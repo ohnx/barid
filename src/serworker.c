@@ -26,7 +26,7 @@ int serworker_deliver(int fd, struct mail *mail) {
 /* check, log and deliver one mail, then free it */
 void serworker_process(struct serworker *self, struct mail *mail) {
     int i;
-    char ip[46], hst[NI_MAXHOST], *at_loc, *fo, *fo_o, *cps;
+    char ip[46], hst[NI_MAXHOST], mbox[MAIL_MAILBOX_MAX + 1];
     SPF_request_t *spf_request = NULL;
     SPF_response_t *spf_response = NULL;
 
@@ -77,40 +77,22 @@ void serworker_process(struct serworker *self, struct mail *mail) {
                 );
 
     /* loop through each of the addresses to deliver to */
-    for (i = 0; i < mail->to_c; i++) {
-        /* temporarily clear '@' to ignore domain */
-        at_loc = strchr(mail->to_v + i, '@');
-        *at_loc = 0;
-
-        /* allocate memory for file output name */
-        fo = fo_o = strdup(mail->to_v + i);
-
-        /* ignore all characters after last + sign */
-        cps = strchr(fo, '+');
-        if (cps) *cps = 0;
-
-        /* check for comments at start and skip past them */
-        if (*fo == '(' && (cps = strchr(fo, ')')) != NULL) fo = cps+1;
-
-        /* check for comments at end and null them out */
-        if (fo[strlen(fo)] == ')' && (cps = strchr(fo, '(')) != NULL) *cps = 0;
+    for (i = 0; i < mail->to_c; i += strlen(mail->to_v + i) + 1) {
+        /* the mailbox (file) name was already checked at RCPT time, but
+         * check again here rather than trust it */
+        if (mail_mailbox(mail->to_v + i, mbox, sizeof(mbox))) {
+            logger_log(WARN, "Refusing to deliver mail to %s!", mail->to_v + i);
+            continue;
+        }
 
         /* call serialize function to file */
         if (self->sconf->delivery_mode == DELIVER_MBOX) {
-            if (mail_serialize_mbox(mail, fo))
+            if (mail_serialize_mbox(mail, mbox))
                 logger_log(WARN, "Failed to deliver mail to %s!", mail->to_v + i);
         } else {
-            if (mail_serialize_maildir(mail, fo))
+            if (mail_serialize_maildir(mail, mbox))
                 logger_log(WARN, "Failed to deliver mail to %s!", mail->to_v + i);
         }
-
-        /* cleanup */
-        free(fo_o);
-        fo_o = NULL;
-
-        /* advance to next mailbox */
-        *at_loc = '@';
-        i += strlen(mail->to_v + i);
     }
 
     goto cleanup_mail;

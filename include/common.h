@@ -20,6 +20,12 @@
 #define MAIL_MAX_TO_C           131072
 #endif
 
+/* max number of distinct mailboxes a mail can be delivered to (RFC 5321
+ * requires accepting at least 100) */
+#ifndef MAIL_MAX_RCPT
+#define MAIL_MAX_RCPT           100
+#endif
+
 /* max length of an email (in bytes) - default is 16777216 B (16 MiB) */
 #ifndef MAIL_MAX_DATA_C
 #define MAIL_MAX_DATA_C         16777216
@@ -120,6 +126,7 @@ struct mail {
     /* email addresses this email is to */
     int to_c; /* total length of email address string */
     char *to_v; /* null-separated array of to email addresses */
+    int to_n; /* number of addresses in to_v */
     /* message data */
     int data_c;
     char *data_v;

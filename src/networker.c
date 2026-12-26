@@ -253,7 +253,8 @@ next_line:
         /* store the address from in the mail struct */
         i = mail_setattr(client->mail, FROM, (char *)(lns + i));
         switch (i) {
-        case MAIL_ERROR_PARSE: lc = 501; break;
+        case MAIL_ERROR_PARSE:
+        case MAIL_ERROR_INVALIDEMAIL: lc = 501; break;
         case MAIL_ERROR_OOM: lc = 451; break;
         case MAIL_ERROR_NONE:
             lc = 250;
