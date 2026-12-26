@@ -46,6 +46,6 @@ void *networker_loop(void *z);
 void networker_rearm(int efd, struct client *client, uint32_t events);
 void networker_drop(struct client *client);
 int networker_track(struct client *client, int max_total, int max_per_ip);
-void networker_reap(int timeout);
+void networker_reap(int timeout, int max_total);
 
 #endif /* __NETWORKER_H_INC */

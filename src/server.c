@@ -1,6 +1,8 @@
 /* this file reads in the configuration and initializes sockets and stuff */
 /* malloc() */
 #include <stdlib.h>
+/* mallopt() */
+#include <malloc.h>
 /* strcmp(), memcpy() */
 #include <string.h>
 /* socket(), setsockopt(), bind(), listen() */
@@ -69,7 +71,7 @@ static int server_conf(void *c, const char *s, const char *k, const char *v) {
         } else if (!strcmp(k, "delivery")) {
             sconf->delivery = atoi(v);
             if (sconf->delivery <= 0 || sconf->delivery > 1024) {
-                sconf->delivery = 256;
+                sconf->delivery = 16;
                 logger_log(WARN, "Invalid number of delivery workers, using default %d", sconf->delivery);
             }
         } else goto unknown;
@@ -226,6 +228,12 @@ int main(int argc, char **argv) {
     socklen_t peerlen;
     struct client *client;
 
+#ifdef M_MMAP_THRESHOLD
+    /* always give the memory of a big mail back to the system. otherwise malloc
+     * starts to keep it, in pieces that often don't fit the next mail */
+    mallopt(M_MMAP_THRESHOLD, 128 * 1024);
+#endif
+
     config = calloc(sizeof(struct barid_conf), 1);
     if (!config) return -__LINE__;
 
@@ -238,8 +246,8 @@ int main(int argc, char **argv) {
 
     /* load configuration */
     config->bind.sin6_family = AF_INET6;
-    config->max_conn = 256;
-    config->max_conn_ip = 16;
+    config->max_conn = 16;
+    config->max_conn_ip = 5;
     config->timeout = 300;
     i = ini_parse(argc == 2 ? argv[1] : "barid.ini", server_conf, config);
     if (i < 0) {
@@ -265,7 +273,7 @@ int main(int argc, char **argv) {
 
     /* config defaults */
     if (config->network <= 0) config->network = 2;
-    if (config->delivery <= 0) config->delivery = 256;
+    if (config->delivery <= 0) config->delivery = 16;
     if (!config->host) config->host = strdup("localhost");
     if (!config->domains) {
         logger_log(WARN, "No domains configured, accepting mail for all domains");
@@ -402,7 +410,7 @@ int main(int argc, char **argv) {
         /* wait for a connection, waking up every second to check for idle
          * clients */
         flg = poll(&lfd, 1, 1000);
-        networker_reap(config->timeout);
+        networker_reap(config->timeout, config->max_conn);
         if (flg <= 0) continue;
 
         /* allocate memory for the client */

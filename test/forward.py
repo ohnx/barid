@@ -417,7 +417,8 @@ def hangs_up_when_the_client_gives_up():
 @test
 def many_at_once():
     up = Upstream(RCPT=lambda line: time.sleep(0.01) or RCPT_OK)
-    with Barid(up.port, conf="[network]\nmax_connections_per_ip = 0\n") as b:
+    with Barid(up.port, conf="[network]\nmax_connections = 0\nmax_connections_per_ip = 0\n"
+                             "[workers]\ndelivery = 50\n") as b:
         def one(n):
             c = Client(b, b"EHLO client%d.example" % n)
             for i in range(5):
@@ -433,6 +434,24 @@ def many_at_once():
             eq(conn["lines"][0].split()[4], b"%d" % ports[n])
             eq(conn["lines"][1:4], [b"EHLO client%d.example" % n, b"MAIL FROM:<a%d@b.example>" % n,
                                     b"RCPT TO:<%d@example.com>" % n])
+
+
+@test
+def idle_clients_make_room():
+    with Barid(mode="", conf="[network]\nmax_connections = 2\n") as b:
+        time.sleep(0.5)     # barid has to notice first that the connection from __enter__() is gone
+        idle, active = Client(b), Client(b)
+        start = time.time()
+        while True:
+            eq(active.cmd(b"NOOP")[:4], b"250 ")
+            with socket.create_connection(("127.0.0.1", b.port)) as sock:
+                if sock.recv(4) != b"421 ":
+                    break
+            assert time.time() - start < 20, "there is still no room"
+            time.sleep(0.5)
+        assert time.time() - start > 9, "there was room too early"
+        eq(idle.sock.recv(1), b"")
+        eq(active.cmd(b"NOOP")[:4], b"250 ")
 
 
 @test

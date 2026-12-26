@@ -106,12 +106,13 @@ static void networker_touch(struct client *client, int busy) {
 }
 
 /*
- * disconnect clients that have done nothing for more than timeout seconds.
+ * disconnect clients that have done nothing for more than timeout seconds (or
+ * 10, while max_total clients are connected and nobody else can get in).
  * shutting the socket down makes epoll report it, and the worker that gets
  * that event drops the client. (clients are taken off the list before their
  * socket is closed, so this never touches a closed or reused descriptor.)
  */
-void networker_reap(int timeout) {
+void networker_reap(int timeout, int max_total) {
     struct client *c;
     time_t now;
 
@@ -119,6 +120,7 @@ void networker_reap(int timeout) {
     now = networker_now();
 
     pthread_mutex_lock(&clients_lock);
+    if (max_total > 0 && clients_n >= max_total && timeout > 10) timeout = 10;
     for (c = clients; c; c = c->next)
         if (!c->busy && now - c->last_active > timeout)
             shutdown(c->cfd, SHUT_RDWR);
