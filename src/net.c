@@ -35,6 +35,12 @@ int net_rx(struct client *client) {
 }
 
 /* called in a thread context */
+/* mbed TLS reads whole records from the socket. is there more left in one? */
+int net_pending(struct client *client) {
+    return client->ssl && mbedtls_ssl_check_pending(client->ssl);
+}
+
+/* called in a thread context */
 int net_tx(struct client *client, unsigned char *buf, size_t bufsz) {
     if (!(client->ssl))
         return client->ret = write(client->cfd, buf, bufsz);

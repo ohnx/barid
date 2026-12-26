@@ -5,6 +5,8 @@
 #include <sys/epoll.h>
 /* memmem(), strncmp() */
 #include <string.h>
+/* strncasecmp() */
+#include <strings.h>
 /* write() */
 #include <unistd.h>
 
@@ -46,7 +48,9 @@ static time_t networker_now(void) {
 }
 
 static int networker_sameip(const struct in6_addr *a, const struct in6_addr *b) {
-    return !memcmp(a, b, sizeof(*a));
+    /* anyone with IPv6 has at least a /64 of addresses, so a /64 counts as one
+     * address. IPv4 addresses are mapped into IPv6 (::ffff:a.b.c.d) */
+    return !memcmp(a, b, IN6_IS_ADDR_V4MAPPED(a) || IN6_IS_ADDR_V4MAPPED(b) ? 16 : 8);
 }
 
 /*
@@ -311,7 +315,7 @@ next_line:
     case 'R': if (!strncmp((char *)lns, "RSET", 4)) lverb = V_RSET;
               else if (!strncmp((char *)lns, "RCPT", 4)) lverb = V_RCPT;
               break;
-    case 'S': if (!strncmp((char *)lns, "STARTTLS", 8)) lverb = V_STLS; break;
+    case 'S': if (!strncasecmp((char *)lns, "STARTTLS", 8)) lverb = V_STLS; break;
     }
 
     /* default = 250 OK */
@@ -319,7 +323,15 @@ next_line:
 
     switch (lverb) {
     case V_NOOP: break;
-    case V_UNKN: lc = 502; break; /* 502 command unknown */
+    case V_UNKN:
+        lc = 502; /* 502 command unknown */
+        if (client->state != S_HELO) break;
+
+        /* no mail server starts with one of those, but a web browser that a
+         * web page made connect here does: "POST / HTTP/1.1". hang up before
+         * getting to the commands that the page put in the rest of it */
+        smtp_handlecode(client, lc);
+        goto client_cleanup;
     case V_QUIT: lc = 221; break;
     case V_RSET:
         /* reset the mail (but a client that hasn't said EHLO yet, or
@@ -492,15 +504,9 @@ parsing_done:
         memmove(client->buf, lns, client->bio);
     }
 
-    /*
-     * so... mbed tls has its own internal buffers, and these are separate from
-     * the system buffers. there may be new data on mbed tls' buffers, but none
-     * on the system buffers. since epoll checks system buffers, it is possible
-     * for mbed tls' buffers to never be consumed further. in order to fix this,
-     * if ssl is being used, we need to call mbedtls_ssl_read() until we get
-     * no more data left.
-     */
-    if (client->ssl) goto rx_again;
+    /* read what epoll can't tell us about, but no more: the other clients want
+     * their turn too */
+    if (net_pending(client)) goto rx_again;
 
 next_evt:
     return NW_KEEP;

@@ -4,6 +4,7 @@
 int net_close(struct client *client);
 int net_init_ssl(const char *ssl_cert, const char *ssl_key);
 int net_rx(struct client *client);
+int net_pending(struct client *client);
 int net_sssl(struct client *client);
 int net_tx(struct client *client, unsigned char *buf, size_t bufsz);
 
