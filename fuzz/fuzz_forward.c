@@ -96,7 +96,7 @@ int __wrap_getsockname(int fd, struct sockaddr *addr, socklen_t *len) {
     struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)addr;
     (void)fd;
     if (*len < sizeof(*in6)) FAIL("no room for the address");
-    in6->sin6_port = htons(25);
+    in6->sin6_port = htons(2525);
     inet_pton(AF_INET6, "2001:db8::2", &in6->sin6_addr);
     return 0;
 }
@@ -150,8 +150,8 @@ static int step(const char *cmd, int ok, char *reply) {
     }
 
     /* some refusals are meant for barid, not for its client */
-    if (code / 100 != ok && (code < 400 || code == 421 ||
-                             (code >= 500 && code <= 504 && (*cmd == 'P' || *cmd == 'E')))) {
+    if (code / 100 != ok && (code < 400 || code == 421 || (strchr("PEM", *cmd) &&
+                             (code == 530 || (code >= 500 && code <= 504 && code != 501))))) {
         lost = 1;
         return 1;
     }

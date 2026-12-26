@@ -93,8 +93,7 @@ static int forward_cmd(int fd, char *reply, int want, const char *fmt, ...) {
     do {
         n = recv(fd, reply + len, LARGEBUF - 1 - len, 0);
         if (n < 0) return forward_error(reply, NULL);
-        /* the server hung up, or there is no more room */
-        if (n == 0) return forward_error(reply, "no complete reply");
+        if (n == 0) return forward_error(reply, len < LARGEBUF - 1 ? "it hung up" : "reply too long");
         len += n;
     } while (!(code = forward_parse(reply, len)));
     reply[len] = '\0';
@@ -134,21 +133,26 @@ static int forward_open(struct barid_conf *conf, struct client *client, char *re
     if (fd < 0) return -1;
     mail->fwd = fd;
 
-    /* say who the client is, and then the same things that it said */
+    /* say who the client is, and then the same things that it said. (the port is
+     * always 25, even if a redirect brought the client to another one: a server
+     * may go by that to tell other mail servers from users, who must log in) */
     if (getsockname(client->cfd, (struct sockaddr *)&self, &selflen) < 0)
         return forward_error(reply, NULL);
     net_ntop(&client->peer.sin6_addr, src);
     net_ntop(&self.sin6_addr, dst);
-    r = forward_cmd(fd, reply, 2, "PROXY TCP%c %s %s %d %d\r\n", strchr(src, ':') ? '6' : '4',
-                    src, dst, ntohs(client->peer.sin6_port), ntohs(self.sin6_port));
+    r = forward_cmd(fd, reply, 2, "PROXY TCP%c %s %s %d 25\r\n", strchr(src, ':') ? '6' : '4',
+                    src, dst, ntohs(client->peer.sin6_port));
     if (!r) r = forward_cmd(fd, reply, 2, "EHLO %s\r\n", mail->froms_v);
-
-    /* a server that isn't set up for the PROXY line answers that with a syntax
-     * error. don't blame the client, or it would give up on its mail */
-    if (r >= 500 && r <= 504) return -1;
-
     if (!r) r = forward_cmd(fd, reply, 2, "MAIL FROM:<%s>%s\r\n", mail->from_v,
                             mail->eightbit ? " BODY=8BITMIME" : "");
+
+    switch (r) {
+    case 500: case 502: case 503: case 504: case 530:
+        /* it doesn't know this command, or wants a login first: this server
+         * isn't set up for us. the client can't help that, and must not give up
+         * on its mail */
+        return -1;
+    }
     return r;
 }
 

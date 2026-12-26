@@ -75,10 +75,11 @@ int mail_reset(struct mail *email) {
 /*
  * can we send "<addr>" to another server, and be sure that it takes that for the
  * same address? not if there is a '>' in it: in "<a@b> c@d>", everything after
- * a@b looks like a parameter. nor with a second '@': "<@a:b@c>" also means b@c
+ * a@b looks like a parameter. nor with a second '@', or one at the start:
+ * "<@a:b@c>" also means b@c, and "<@a:>" is the null sender
  */
 static int mail_isplain(const char *addr, size_t len) {
-    return !memchr(addr, '<', len) && !memchr(addr, '>', len) &&
+    return !memchr(addr, '<', len) && !memchr(addr, '>', len) && *addr != '@' &&
            memchr(addr, '@', len) == memrchr(addr, '@', len);
 }
 

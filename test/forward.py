@@ -183,7 +183,7 @@ def passes_everything_on():
         eq(c.mail(mail), [RCPT_OK, MAIL_OK])
         conn, = up.conns
         assert conn["closed"].wait(5)
-        eq(conn["lines"], [b"PROXY TCP4 127.0.0.1 127.0.0.1 %d %d" % (c.sock.getsockname()[1], b.port),
+        eq(conn["lines"], [b"PROXY TCP4 127.0.0.1 127.0.0.1 %d 25" % c.sock.getsockname()[1],
                            b"EHLO client.example", b"MAIL FROM:<a@b.example>", b"RCPT TO:<c@example.com>",
                            b"DATA", b".", b"QUIT"])
         eq(conn["mail"], mail)
@@ -259,7 +259,8 @@ def refuses_addresses_with_two_meanings():
     with Barid(up.port) as b:
         c = Client(b)
         for bad in (b"<a@evil.example> X=<a@b.example>", b"<a@b.example> SIZE=1", b"<a@b.example> BODY=BINARYMIME",
-                    b"<@evil.example:a@b.example>", b"<a@b@c.example>", b"<<a@b.example>>", b"< >", b"<a>", b"<>>",
+                    b"<@evil.example:a@b.example>", b"<@b.example:>", b"<a@b@c.example>", b"<<a@b.example>>",
+                    b"< >", b"<a>", b"<>>",
                     b"<a@b.example>\rDATA", b"<a@b.example>\nDATA", b"a@b.example", b"<a@b.example> BODY=8BITMIME X"):
             eq(c.cmd(b"MAIL FROM:" + bad)[:2], b"50")
         eq(c.cmd(b"MAIL FROM:<a@b.example>"), b"250 OK\r\n")
@@ -324,9 +325,16 @@ def refuses():
 
 
 @test
-def is_not_set_up_for_proxy():
+def is_not_set_up_for_barid():
+    """those aren't about the mail, so nobody may give up on it"""
     # the answer to the PROXY line, which arrives after the greeting
     eq(fails_at("EHLO", b"500 5.5.1 Unknown command\r\n"), [TRY_AGAIN])
+    # it wants a login first
+    eq(fails_at("MAIL", b"503 5.5.1 Authentication required\r\n"), [TRY_AGAIN])
+    # but this is about the name or the address, or about the mail
+    for step in ("EHLO", "MAIL"):
+        eq(fails_at(step, b"501 5.5.2 Syntax error\r\n"), [b"501 5.5.2 Syntax error\r\n"])
+    eq(fails_at(".", b"503 5.5.3 Message rejected.\r\n"), [RCPT_OK, b"503 5.5.3 Message rejected.\r\n"])
 
 
 @test

@@ -14,5 +14,6 @@ b
 .
 MAIL FROM:<a@b> X=<a@b.example>
 MAIL FROM:<@x:a@b.example>
+MAIL FROM:<@x:>
 MAIL FROM:<a@b.example>
 RCPT TO:<c@x> <c@example.com>

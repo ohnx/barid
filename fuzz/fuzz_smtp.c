@@ -178,7 +178,7 @@ ssize_t __wrap_recv(int fd, void *buf, size_t len, int flags) {
 int __wrap_getsockname(int fd, struct sockaddr *addr, socklen_t *len) {
     struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)addr;
     (void)fd; (void)len;
-    in6->sin6_port = htons(25);
+    in6->sin6_port = htons(2525);
     inet_pton(AF_INET6, "2001:db8::2", &in6->sin6_addr);
     return 0;
 }
@@ -365,7 +365,7 @@ static void check_address(const char *s, size_t n) {
         if (strchr("<>\x7f", s[i]) || (unsigned char)s[i] < ' ' || (s[i] == '@' && at)) break;
         if (s[i] == '@') at = i;
     }
-    if (i + 1 < n || *s != '<' || s[n - 1] != '>' || !at || at == n - 2)
+    if (i + 1 < n || *s != '<' || s[n - 1] != '>' || at < 2 || at == n - 2)
         FAIL("passed on the address %.*s", (int)n, s);
 }
 
