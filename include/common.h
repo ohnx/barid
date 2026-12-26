@@ -142,7 +142,8 @@ struct mail {
     int to_c; /* total length of email address string */
     char *to_v; /* null-separated array of to email addresses */
     int to_n; /* number of addresses in to_v */
-    /* message data */
+    /* message data, as the client sent it: lines that end in CRLF, with the
+     * '.' that SMTP adds to those that start with one */
     int data_c;
     char *data_v;
     /* extra information (a null `extra` indicates this email is READONLY) */

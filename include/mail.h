@@ -27,7 +27,7 @@ struct mail *mail_new(void);
 int mail_reset(struct mail *email);
 int mail_setattr(struct mail *email, enum mail_attr attr, const char *data);
 int mail_addattr(struct mail *email, enum mail_attr attr, const char *data);
-int mail_appenddata(struct mail *email, const char *data);
+int mail_appenddata(struct mail *email, const char *data, int data_len);
 int mail_mbox_write(struct mail *email, FILE *fp);
 int mail_serialize_mbox(struct mail *email, const char *account);
 int mail_serialize_maildir(struct mail *email, const char *account);

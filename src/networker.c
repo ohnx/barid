@@ -270,11 +270,10 @@ next_line:
             goto next_line;
         }
 
-        /* change \0\n to \n\0 for data appending purposes */
-        *lptr = '\n';
-        *(lptr + 1) = '\0';
+        /* the CRLF is part of the mail */
+        *lptr = '\r';
 
-        i = mail_appenddata(client->mail, (char *)(lns));
+        i = mail_appenddata(client->mail, (char *)(lns), ll + 2);
         switch (i) {
         case MAIL_ERROR_NONE: break;
         case MAIL_ERROR_DATAMAX: client->data_err = 552; break;

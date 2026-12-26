@@ -2,6 +2,8 @@
 
 /* calloc(), free(), etc. */
 #include <stdlib.h>
+/* __fpurge() */
+#include <stdio_ext.h>
 /* memcpy(), etc. */
 #include <string.h>
 /* getpeername() */
@@ -26,9 +28,11 @@
 
 /* write one message to fp in mbox format */
 int mail_mbox_write(struct mail *email, FILE *fp) {
+    const char *p = email->data_v, *end = p + email->data_c, *nl;
     char *from_fix;
     char timebuf[26];
-    int i = 0;
+    int i = 0, crlf = 1;
+    size_t n;
     time_t timep;
 
     /* get time as string */
@@ -45,18 +49,35 @@ int mail_mbox_write(struct mail *email, FILE *fp) {
             from_fix[i] = '-';
 
     /* get time (timebuf has \n already) */
-    if (fprintf(fp, "From %s %s", from_fix, timebuf) < 0) goto error;
-
-    /* print out data */
-    if (fprintf(fp, "%s\n", email->data_v) < 0) goto error;
-
-    /* all good! */
+    fprintf(fp, "From %s %s", from_fix, timebuf);
     free(from_fix);
-    return 0;
 
-error:
-    free(from_fix);
-    return -1;
+    /* print out data, one line at a time */
+    for (; p < end && !ferror(fp); p = nl + 1) {
+        nl = memchr(p, '\n', end - p); /* (there always is one) */
+        n = nl - p;
+
+        /* drop the '.' that SMTP adds to lines that start with one */
+        if (crlf && *p == '.') { p++; n--; }
+
+        /* CRLF becomes LF */
+        crlf = n && nl[-1] == '\r';
+        if (crlf) n--;
+
+        /*
+         * mbox needs a '>' in front of every line that starts with "From ".
+         * a line here is not just the SMTP line: a bare LF inside it is a line
+         * break in the mbox too, so check after each of those as well (or a
+         * sender could start a forged message in the middle of their own).
+         */
+        if (n >= 5 && !memcmp(p, "From ", 5)) fputc('>', fp);
+        fwrite(p, 1, n, fp);
+        fputc('\n', fp);
+    }
+
+    /* all good (if none of the above failed)! */
+    fputc('\n', fp);
+    return ferror(fp) ? -1 : 0;
 }
 
 int mail_serialize_mbox(struct mail *email, const char *account) {
@@ -104,14 +125,14 @@ int mail_serialize_mbox(struct mail *email, const char *account) {
         write(fd, "\n", 1) != 1)
         goto fail;
 
-    /* unbuffered, so a failed write can be cleanly undone below */
     fp = fdopen(fd, "a");
     if (fp == NULL) goto fail;
-    setvbuf(fp, NULL, _IONBF, 0);
 
-    ret = mail_mbox_write(email, fp);
+    ret = mail_mbox_write(email, fp) || fflush(fp) ? -1 : 0;
     if (ret) {
-        /* don't leave half a message behind (e.g. disk full) */
+        /* don't leave half a message behind (e.g. disk full), nor in the
+         * buffer, or closing the file would try to write that */
+        __fpurge(fp);
         if (ftruncate(fd, st.st_size) < 0) { /* nothing more we can do */ }
     }
 
