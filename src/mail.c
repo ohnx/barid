@@ -153,7 +153,8 @@ static int mail_isalnum(char c) {
  * work out the mailbox for a local part: drop a "(comment)" at either end and
  * anything after a '+', then make sure what is left is safe to use as a file
  * name in the delivery directory: 1-64 of [A-Za-z0-9._-], starting with a
- * letter or digit (so no "..", no dotfiles, no '/').
+ * letter or digit (so no "..", no dotfiles, no '/'). and not ending in
+ * ".lock": to mail programs, "alice.lock" means that "alice" is in use.
  */
 static int mail_mailbox_n(const char *local, size_t len, char *out, size_t outsz) {
     const char *end = local + len, *p;
@@ -174,6 +175,7 @@ static int mail_mailbox_n(const char *local, size_t len, char *out, size_t outsz
     n = end - local;
     if (n == 0 || n > MAIL_MAILBOX_MAX || n >= outsz || !mail_isalnum(*local))
         return -1;
+    if (n > 5 && !memcmp(end - 5, ".lock", 5)) return -1;
     for (i = 1; i < n; i++)
         if (!mail_isalnum(local[i]) && local[i] != '.' && local[i] != '_' && local[i] != '-')
             return -1;

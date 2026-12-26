@@ -39,12 +39,12 @@ void logger_log(enum logger_level level, const char *fmt, ...) {
 
     /* user-defined string. it can contain things clients sent (addresses,
      * host names), so make sure nothing in it can fake a log line or send
-     * escape sequences to a terminal */
+     * escape sequences to a terminal (some start with a byte over 0x7f) */
     va_start(args, fmt);
     vsnprintf(msg, sizeof(msg), fmt, args);
     va_end(args);
     for (p = msg; *p; p++)
-        if ((unsigned char)*p < 0x20 || *p == 0x7f) *p = '?';
+        if ((unsigned char)*p < 0x20 || (unsigned char)*p >= 0x7f) *p = '?';
     fprintf(stderr, "%s\n", msg);
 
     /* unlock */

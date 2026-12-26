@@ -35,11 +35,13 @@ int mail_mbox_write(struct mail *email, FILE *fp) {
     time(&timep);
     ctime_r(&timep, timebuf);
 
-    /* Replace ' ' with '-' in mbox format */
+    /* Replace ' ' with '-' in mbox format. and '"' and '\': unless they come in
+     * the right pairs, mail readers don't see this line as the start of a
+     * mail, and show the mail as part of the one before it */
     from_fix = strdup(email->from_v);
     if (from_fix == NULL) return -1;
     for (i = 0; from_fix[i]; i++)
-        if (from_fix[i] == ' ')
+        if (strchr(" \"\\", from_fix[i]))
             from_fix[i] = '-';
 
     /* get time (timebuf has \n already) */
