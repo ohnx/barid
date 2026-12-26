@@ -1,0 +1,10 @@
+220 up.example ESMTP
+|250-up.example
+250-SIZE 1000
+250 8BITMIME
+|250 2.1.0 OK
+|550-5.1.2 not
+550 5.1.2 here
+|250 2.1.5 OK
+|354 go ahead
+|250 2.0.0 queued

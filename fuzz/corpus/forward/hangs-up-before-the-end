@@ -1,0 +1,7 @@
+220 up.example ESMTP
+|250-up.example
+250-SIZE 1000
+250 8BITMIME
+|250 2.1.0 OK
+|250 2.1.5 OK
+|250 2.1.5 OK

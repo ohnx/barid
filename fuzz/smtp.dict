@@ -27,3 +27,8 @@
 ")"
 "/"
 "!"
+"<>"
+" BODY=8BITMIME"
+" BODY=7BIT"
+"<x@example.com>"
+"<z@example.com>"

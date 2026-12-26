@@ -5,6 +5,7 @@ barid
 *.a
 barid.ini
 fuzz/fuzz_smtp
+fuzz/fuzz_forward
 fuzz/fuzz_spf
 crash-*
 leak-*

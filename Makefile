@@ -68,10 +68,10 @@ FUZZ_FLAGS?=-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-san
 # shrink protocol limits so their edge cases are reachable with small inputs;
 # build with FUZZ_LIMITS= to fuzz with the real limits
 FUZZ_LIMITS?=-DLARGEBUF=128 -DMAIL_MAX_TO_C=512 -DMAIL_MAX_DATA_C=2048
-# what fuzz_smtp replaces with its own version
-FUZZ_WRAP=$(patsubst %,-Wl$(comma)--wrap=%,mail_serialize_mbox net_sssl mbedtls_ssl_read \
-	mbedtls_ssl_write mbedtls_ssl_check_pending time getnameinfo)
-comma=,
+# what fuzz_forward and fuzz_smtp replace with their own versions
+FUZZ_WRAP=connect send recv getsockname
+fuzz/fuzz_smtp: FUZZ_WRAP+=mail_serialize_mbox net_sssl mbedtls_ssl_read mbedtls_ssl_write \
+	mbedtls_ssl_check_pending time getnameinfo
 FUZZ_OBJ=$(patsubst objs/%.o,objs/fuzz/%.o,$(filter-out objs/server.o,$(OBJ)))
 SPF_SRC=$(filter-out %/spf_win32.c %/spf_dns_windns.c,$(wildcard dist/libspf2/src/libspf2/spf_*.c))
 
@@ -79,9 +79,10 @@ objs/fuzz/%.o: src/%.c $(wildcard include/*.h)
 	@mkdir -p objs/fuzz/
 	$(FUZZ_CC) -c -o $@ $< $(CFLAGS) $(FUZZ_FLAGS) $(FUZZ_LIMITS) -fsanitize=fuzzer-no-link
 
-fuzz/fuzz_smtp: fuzz/fuzz_smtp.c $(FUZZ_OBJ) dist/libmbedtls.a dist/libspf2.a dist/libinih.a
+fuzz/fuzz_smtp fuzz/fuzz_forward: %: %.c $(FUZZ_OBJ) dist/libmbedtls.a dist/libspf2.a dist/libinih.a
 	$(FUZZ_CC) -o $@ $< $(FUZZ_OBJ) $(CFLAGS) $(FUZZ_FLAGS) $(FUZZ_LIMITS) \
-		-fsanitize=fuzzer $(FUZZ_WRAP) $(LIBS)
+		-fsanitize=fuzzer $(addprefix -Wl$(comma)--wrap=,$(FUZZ_WRAP)) $(LIBS)
+comma=,
 
 # libspf2 is compiled from source here so the fuzzer gets coverage inside it
 # (fuzz/spf.ignorelist: known, harmless undefined behaviour in libspf2)
@@ -92,10 +93,10 @@ fuzz/fuzz_spf: fuzz/fuzz_spf.c src/spfcheck.c include/spfcheck.h fuzz/spf.ignore
 		-Wl,--wrap=res_nquery -l:libresolv.a
 
 .PHONY: fuzz
-fuzz: fuzz/fuzz_smtp fuzz/fuzz_spf
+fuzz: fuzz/fuzz_smtp fuzz/fuzz_forward fuzz/fuzz_spf
 
 .PHONY: clean
 clean:
 	-rm -f $(OBJ)
 	-rm -f $(OUTPUT)
-	-rm -rf objs/fuzz fuzz/fuzz_smtp fuzz/fuzz_spf
+	-rm -rf objs/fuzz fuzz/fuzz_smtp fuzz/fuzz_forward fuzz/fuzz_spf

@@ -1,0 +1,18 @@
+!€EHLO c.example
+MAIL FROM:<a@b.example>
+RCPT TO:<c@example.com>
+DATA
+a
+.
+MAIL FROM:<e@b.example>
+.
+MAIL FROM:<a@b.example>
+RCPT TO:<c@example.com>
+DATA
+.
+b
+.
+MAIL FROM:<a@b> X=<a@b.example>
+MAIL FROM:<@x:a@b.example>
+MAIL FROM:<a@b.example>
+RCPT TO:<c@x> <c@example.com>
