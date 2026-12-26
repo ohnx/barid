@@ -94,13 +94,21 @@ class Upstream:
                 mail = []
 
 
+def reserve_port():
+    """a port where nothing listens yet, and that nobody else gets while this socket is open"""
+    sock = socket.socket()
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 0))
+    return sock
+
+
 class Barid:
     def __init__(self, forward_to=None, mode="mode = forward", conf="", stores=()):
         self.stores = stores
         self.tmp = tempfile.TemporaryDirectory(prefix="barid-")
         self.dir = self.tmp.name
-        with socket.create_server(("127.0.0.1", 0)) as s:
-            self.port = s.getsockname()[1]
+        self.reserved = reserve_port()
+        self.port = self.reserved.getsockname()[1]
         with open(self.dir + "/barid.ini", "w") as f:
             f.write("[general]\ndomains = example.com\n[network]\nbind = 127.0.0.1\nport = %d\n"
                     "[delivery]\nenable_spf = false\n%s\n" % (self.port, mode))
@@ -131,6 +139,7 @@ class Barid:
         output = self.output()
         self.log.close()
         self.tmp.cleanup()
+        self.reserved.close()
         if kind is None:
             assert stopped is None, "barid stopped: " + output
             assert files == set(self.stores), "files stored: %s" % files
@@ -279,14 +288,14 @@ def refuses_addresses_with_two_meanings():
 @test
 def nothing_there():
     up = Upstream()
-    with socket.create_server(("127.0.0.1", 0)) as s:
-        port = s.getsockname()[1]
+    up.sock = reserve_port()
+    port = up.sock.getsockname()[1]
     with Barid(port) as b:
         c = Client(b)
         eq(c.mail(rcpts=[b"<c@example.com>", b"<d@example.com>"]), [TRY_AGAIN] * 2)
         assert "Can't forward mail to 127.0.0.1 port %d: Connection refused" % port in b.output()
         # the same client can go on once the server is up
-        up.sock = socket.create_server(("127.0.0.1", port))
+        up.sock.listen()
         threading.Thread(target=up.accept, daemon=True).start()
         eq(c.cmd(b"RSET"), b"250 OK\r\n")
         eq(c.mail(), [RCPT_OK, MAIL_OK])
