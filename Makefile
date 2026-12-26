@@ -1,4 +1,6 @@
-INCLUDES+=-Iinclude/ -Idist/mbedtls/include -Idist/inih -Idist/libspf2/src/include
+# libspf2's headers have an extra ';' that -pedantic rejects; -isystem keeps
+# that from failing the build
+INCLUDES+=-Iinclude/ -Idist/mbedtls/include -Idist/inih -isystem dist/libspf2/src/include
 LIBS=-lpthread -Ldist/ -lmbedtls -lmbedcrypto -lmbedx509 -linih -lspf2 -l:libresolv.a
 CFLAGS+=$(INCLUDES) -Wall -Werror -Wextra -std=c99 -pedantic -D_DEFAULT_SOURCE -D_GNU_SOURCE
 CFLAGS+=-DUSE_PTHREADS
@@ -19,10 +21,17 @@ dist/libmbedtls.a:
 	$(MAKE) lib -C dist/mbedtls
 	cp dist/mbedtls/library/*.a dist/
 
+# only the library: the bundled tools don't link against glibc >= 2.34.
+# git doesn't keep timestamps, so first make the generated autotools files
+# newer than their sources, or make tries to rerun automake. libspf2's
+# config/depcomp is a symlink into an automake install, so don't use it.
 dist/libspf2.a:
 	-@git submodule update --init --recursive
-	cd dist/libspf2; ./configure
-	$(MAKE) -C dist/libspf2
+	cd dist/libspf2; touch aclocal.m4; touch configure; touch config.h.in; \
+		find . -name Makefile.in -exec touch {} +
+	cd dist/libspf2; ./configure --disable-dependency-tracking
+	$(MAKE) -C dist/libspf2/src/libreplace
+	$(MAKE) -C dist/libspf2/src/libspf2
 	cp dist/libspf2/src/libspf2/.libs/libspf2.a dist/
 
 dist/libinih.a:
@@ -65,10 +74,11 @@ fuzz/fuzz_smtp: fuzz/fuzz_smtp.c $(FUZZ_OBJ) dist/libmbedtls.a dist/libspf2.a di
 		-fsanitize=fuzzer -Wl,--wrap=mail_serialize_mbox $(LIBS)
 
 # libspf2 is compiled from source here so the fuzzer gets coverage inside it
-fuzz/fuzz_spf: fuzz/fuzz_spf.c dist/libspf2.a
+# (fuzz/spf.ignorelist: known, harmless undefined behaviour in libspf2)
+fuzz/fuzz_spf: fuzz/fuzz_spf.c fuzz/spf.ignorelist dist/libspf2.a
 	$(FUZZ_CC) -o $@ $< $(SPF_SRC) -w -include string.h -DHAVE_CONFIG_H -Idist/libspf2 \
 		-Idist/libspf2/src/include -Idist/libspf2/src/libspf2 \
-		$(FUZZ_FLAGS) -fsanitize=fuzzer -l:libresolv.a
+		$(FUZZ_FLAGS) -fsanitize-ignorelist=fuzz/spf.ignorelist -fsanitize=fuzzer -l:libresolv.a
 
 .PHONY: fuzz
 fuzz: fuzz/fuzz_smtp fuzz/fuzz_spf

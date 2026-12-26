@@ -39,4 +39,8 @@ The fuzz build shrinks barid's limits (`-DLARGEBUF=128 -DMAIL_MAX_TO_C=512
 with small inputs. Build with `make fuzz FUZZ_LIMITS=` to fuzz with the real
 limits (and pass a larger `-max_len`).
 
+`fuzz_spf` compiles libspf2 from `dist/libspf2` with the sanitizers, minus
+two known, harmless cases of undefined behaviour listed in `spf.ignorelist`
+(they are in upstream libspf2 too, and would otherwise stop every run).
+
 AFL++ can drive the same harnesses: build with `make fuzz FUZZ_CC=afl-clang-fast`.
