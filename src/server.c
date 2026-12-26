@@ -68,8 +68,8 @@ static int server_conf(void *c, const char *s, const char *k, const char *v) {
             }
         } else if (!strcmp(k, "delivery")) {
             sconf->delivery = atoi(v);
-            if (sconf->delivery <= 0 || sconf->delivery > 128) {
-                sconf->delivery = 32;
+            if (sconf->delivery <= 0 || sconf->delivery > 1024) {
+                sconf->delivery = 256;
                 logger_log(WARN, "Invalid number of delivery workers, using default %d", sconf->delivery);
             }
         } else goto unknown;
@@ -265,7 +265,7 @@ int main(int argc, char **argv) {
 
     /* config defaults */
     if (config->network <= 0) config->network = 2;
-    if (config->delivery <= 0) config->delivery = 32;
+    if (config->delivery <= 0) config->delivery = 256;
     if (!config->host) config->host = strdup("localhost");
     if (!config->domains) {
         logger_log(WARN, "No domains configured, accepting mail for all domains");
