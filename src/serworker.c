@@ -23,25 +23,12 @@ int serworker_deliver(int fd, struct mail *mail) {
     return sizeof(mail) - write(fd, &mail, sizeof(mail));
 }
 
-#ifndef USE_PTHREADS
-int serworker_loop(void *z) {
-#else
-void *serworker_loop(void *z) {
-#endif
-    struct serworker *self = (struct serworker *)z;
-    struct mail *mail;
-    unsigned int len;
+/* check, log and deliver one mail, then free it */
+void serworker_process(struct serworker *self, struct mail *mail) {
     int i;
     char ip[46], hst[NI_MAXHOST], *at_loc, *fo, *fo_o, *cps;
     SPF_request_t *spf_request = NULL;
     SPF_response_t *spf_response = NULL;
-
-start:
-    /* read in the pointer to the mail object to serialize */
-    len = read(self->pfd, &mail, sizeof(mail));
-
-    /* data read was not a pointer */
-    if (len != sizeof(mail)) goto next;
 
     /* ip info */
     if (mail->extra.origin_ip.ss_family == AF_INET6)
@@ -150,11 +137,26 @@ cleanup_mail:
         SPF_request_free(spf_request);
         spf_request = NULL;
     }
+}
 
-next:
-    if (!running) goto end;
-    else goto start;
+#ifndef USE_PTHREADS
+int serworker_loop(void *z) {
+#else
+void *serworker_loop(void *z) {
+#endif
+    struct serworker *self = (struct serworker *)z;
+    struct mail *mail;
+    unsigned int len;
 
-end:
+    while (running) {
+        /* read in the pointer to the mail object to serialize */
+        len = read(self->pfd, &mail, sizeof(mail));
+
+        /* data read was not a pointer */
+        if (len != sizeof(mail)) continue;
+
+        serworker_process(self, mail);
+    }
+
     return 0;
 }

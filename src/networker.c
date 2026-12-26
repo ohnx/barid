@@ -29,32 +29,30 @@
 
 #include <errno.h>
 
-#ifndef USE_PTHREADS
-int networker_loop(void *z) {
-#else
-void *networker_loop(void *z) {
-#endif
-    struct networker *self = (struct networker *)z;
-    struct epoll_event epevnt;
-    struct client *client;
+/* free everything associated with a client */
+void networker_drop(struct client *client) {
+    net_close(client);
+    if (client->mail) mail_destroy(client->mail);
+    free(client);
+}
+
+/*
+ * handle one epoll event for a client. returns NW_KEEP if the client should
+ * be re-armed in epoll, NW_CLOSE if it should be dropped, or NW_EXIT if the
+ * worker should stop.
+ */
+enum nw_result networker_process(struct networker *self, struct client *client, uint32_t events) {
     struct mail *email_tmp;
     int rcn, ll, i, lc;
     unsigned char *lns, *lptr;
     enum known_verbs lverb;
 
-start:
-    if (epoll_wait(self->efd, &epevnt, 1, -1) < 0) {
-        if (errno == EINTR && running) goto start;
-        goto end;
-    }
-    client = (struct client *)(epevnt.data.ptr);
-
     /* error occurred */
-    if ((epevnt.events & EPOLLRDHUP) ||
-        (epevnt.events & EPOLLERR) ||
-        (epevnt.events & EPOLLHUP)) goto client_cleanup;
+    if ((events & EPOLLRDHUP) ||
+        (events & EPOLLERR) ||
+        (events & EPOLLHUP)) goto client_cleanup;
 
-    if ((epevnt.events & EPOLLOUT) && client->state == S_BRANDNEW) {
+    if ((events & EPOLLOUT) && client->state == S_BRANDNEW) {
         /* brand new connection */
         smtp_handlecode(client, 220);
 
@@ -65,8 +63,8 @@ start:
     }
 
     /* ??? programmer error?? */
-    if (!(epevnt.events & EPOLLIN) && !(epevnt.events & EPOLLPRI)) {
-        logger_log(WARN, "wat %d", epevnt.events);
+    if (!(events & EPOLLIN) && !(events & EPOLLPRI)) {
+        logger_log(WARN, "wat %d", events);
         goto next_evt;
     }
 
@@ -340,23 +338,50 @@ parsing_done:
     if (client->ssl) goto rx_again;
 
 next_evt:
-    /* resume listening for data from this client on the socket */
-    epevnt.events = EPOLLIN | EPOLLONESHOT | EPOLLRDHUP;
-    if (epoll_ctl(self->efd, EPOLL_CTL_MOD, client->cfd, &epevnt) < 0) {
-        logger_log(WARN, "Failed to listen to client %d!", client->cfd);
-        goto client_cleanup;
-    }
-
-    if (!running) goto end;
-    else goto start;
+    return NW_KEEP;
 
 end:
-    return 0;
+    return NW_EXIT;
 
 client_cleanup:
-    /* clean up client data */
-    net_close(client);
-    if (client->mail) mail_destroy(client->mail);
-    free(client);
-    goto start;
+    return NW_CLOSE;
+}
+
+#ifndef USE_PTHREADS
+int networker_loop(void *z) {
+#else
+void *networker_loop(void *z) {
+#endif
+    struct networker *self = (struct networker *)z;
+    struct epoll_event epevnt;
+    struct client *client;
+
+    for (;;) {
+        if (epoll_wait(self->efd, &epevnt, 1, -1) < 0) {
+            if (errno == EINTR && running) continue;
+            break;
+        }
+        client = (struct client *)(epevnt.data.ptr);
+
+        switch (networker_process(self, client, epevnt.events)) {
+        case NW_KEEP:
+            /* resume listening for data from this client on the socket */
+            epevnt.events = EPOLLIN | EPOLLONESHOT | EPOLLRDHUP;
+            if (epoll_ctl(self->efd, EPOLL_CTL_MOD, client->cfd, &epevnt) < 0) {
+                logger_log(WARN, "Failed to listen to client %d!", client->cfd);
+                networker_drop(client);
+                continue;
+            }
+            if (!running) return 0;
+            break;
+        case NW_CLOSE:
+            /* clean up client data */
+            networker_drop(client);
+            break;
+        case NW_EXIT:
+            return 0;
+        }
+    }
+
+    return 0;
 }

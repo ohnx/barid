@@ -1,6 +1,9 @@
 #ifndef __NETWORKER_H_INC
 #define __NETWORKER_H_INC
 
+/* uint32_t */
+#include <stdint.h>
+
 /* struct barid_conf */
 #include "common.h"
 
@@ -45,5 +48,15 @@ struct networker {
     /* serialization fd */
     int pfd;
 };
+
+/* what to do with a client after networker_process() */
+enum nw_result {
+    NW_KEEP,  /* re-arm the client in epoll */
+    NW_CLOSE, /* drop the client */
+    NW_EXIT   /* stop this worker */
+};
+
+enum nw_result networker_process(struct networker *self, struct client *client, uint32_t events);
+void networker_drop(struct client *client);
 
 #endif /* __NETWORKER_H_INC */

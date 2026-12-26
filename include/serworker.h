@@ -27,4 +27,6 @@ struct serworker {
     int pfd;
 };
 
+void serworker_process(struct serworker *self, struct mail *mail);
+
 #endif /* __SERWORKER_H_INC */
