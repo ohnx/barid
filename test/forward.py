@@ -437,6 +437,26 @@ def many_at_once():
 
 
 @test
+def two_mails_at_a_time():
+    now, most = [], []
+
+    def reply(line):
+        now.append(line)
+        most.append(len(now))
+        time.sleep(0.3)
+        now.pop()
+        return MAIL_OK
+
+    up = Upstream(**{".": reply})
+    with Barid(up.port) as b:
+        clients = [Client(b) for _ in range(4)]
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            for replies in pool.map(Client.mail, clients):
+                eq(replies, [RCPT_OK, MAIL_OK])
+    eq(max(most), 2)
+
+
+@test
 def idle_clients_make_room():
     with Barid(mode="", conf="[network]\nmax_connections = 2\n") as b:
         time.sleep(0.5)     # barid has to notice first that the connection from __enter__() is gone

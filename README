@@ -37,6 +37,10 @@ To put barid in front of another mail server:
 - Set `mode = forward` in barid.ini, and the address of the listener in
   [forward]. If the server checks SPF itself, consider `enable_spf = false`:
   barid refuses all mail that doesn't pass.
+- Make sure that the server is started again when it stops, for example with
+  `Restart=always` in its systemd unit. It may need much more memory for a mail
+  than barid does, and a flood of big mails can use up what a small machine has.
+  No mail gets lost then: until it is back, clients are told to try again.
 
 test/forward.py tests this mode with a fake server. Fuzzing harnesses are in
 fuzz/ (see fuzz/README.md).

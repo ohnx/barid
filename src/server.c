@@ -71,8 +71,8 @@ static int server_conf(void *c, const char *s, const char *k, const char *v) {
         } else if (!strcmp(k, "delivery")) {
             sconf->delivery = atoi(v);
             if (sconf->delivery <= 0 || sconf->delivery > 1024) {
-                sconf->delivery = 16;
-                logger_log(WARN, "Invalid number of delivery workers, using default %d", sconf->delivery);
+                sconf->delivery = 0;
+                logger_log(WARN, "Invalid number of delivery workers, using the default");
             }
         } else goto unknown;
     } else if (!strcmp(s, "network")) {
@@ -273,7 +273,9 @@ int main(int argc, char **argv) {
 
     /* config defaults */
     if (config->network <= 0) config->network = 2;
-    if (config->delivery <= 0) config->delivery = 16;
+    /* a server that mails are forwarded to may need many times the size of each
+     * mail in memory, so it doesn't get many of them at once */
+    if (config->delivery <= 0) config->delivery = config->delivery_mode == DELIVER_FORWARD ? 2 : 16;
     if (!config->host) config->host = strdup("localhost");
     if (!config->domains) {
         logger_log(WARN, "No domains configured, accepting mail for all domains");
