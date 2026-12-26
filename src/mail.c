@@ -215,9 +215,9 @@ int mail_addattr(struct mail *email, enum mail_attr attr, const char *data) {
     /* local@domain, both non-empty (split at the last '@') */
     if (at == NULL || at == addr || at == addr + len - 1) return MAIL_ERROR_PARSE;
 
-    /* ensure valid domain (*allowed_hosts = '*' = wildcard); domains are
+    /* ensure valid domain ("*" allows all of them); domains are
      * case-insensitive */
-    if (*allowed_hosts != '*' &&
+    if (strcmp(allowed_hosts, "*") &&
         !mail_inlist(at + 1, addr + len - (at + 1), allowed_hosts, 1)) {
         return MAIL_ERROR_USRNOTLOCAL;
     }
@@ -226,8 +226,8 @@ int mail_addattr(struct mail *email, enum mail_attr attr, const char *data) {
     if (mail_mailbox_n(addr, at - addr, mailbox, sizeof(mailbox)))
         return MAIL_ERROR_USRNOTLOCAL;
 
-    /* ensure valid account (*allowed_accounts = '*' = wildcard) */
-    if (*allowed_accounts != '*' &&
+    /* ensure valid account ("*" allows all of them) */
+    if (strcmp(allowed_accounts, "*") &&
         !mail_inlist(mailbox, strlen(mailbox), allowed_accounts, 0)) {
         return MAIL_ERROR_USRNOTLOCAL;
     }

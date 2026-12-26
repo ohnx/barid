@@ -58,6 +58,7 @@ static int server_conf(void *c, const char *s, const char *k, const char *v) {
         else if (!strcmp(k, "domains") && !sconf->domains) sconf->domains = strdup(v);
         else if (!strcmp(k, "accounts") && !sconf->accounts) sconf->accounts = strdup(v);
         else if (!strcmp(k, "user") && !sconf->user) sconf->user = strdup(v);
+        else goto unknown;
     } else if (!strcmp(s, "workers")) {
         if (!strcmp(k, "network")) {
             sconf->network = atoi(v);
@@ -71,7 +72,7 @@ static int server_conf(void *c, const char *s, const char *k, const char *v) {
                 sconf->delivery = 32;
                 logger_log(WARN, "Invalid number of delivery workers, using default %d", sconf->delivery);
             }
-        }
+        } else goto unknown;
     } else if (!strcmp(s, "network")) {
         if (!strcmp(k, "bind")) {
             struct in_addr v4;
@@ -109,13 +110,13 @@ static int server_conf(void *c, const char *s, const char *k, const char *v) {
             } else {
                 sconf->timeout = (int)n;
             }
-        }
+        } else goto unknown;
     } else if (!strcmp(s, "ssl")) {
         if (!strcmp(k, "key") && !sconf->ssl_key) {
             sconf->ssl_key = strdup(v);
         } else if (!strcmp(k, "cert") && !sconf->ssl_cert) {
             sconf->ssl_cert = strdup(v);
-        }
+        } else goto unknown;
 
         /* configure SSL if both key and cert specified */
         if (sconf->ssl_key && sconf->ssl_cert) {
@@ -150,9 +151,15 @@ static int server_conf(void *c, const char *s, const char *k, const char *v) {
                 logger_log(WARN, "Invalid option for mode in delivery, using default mbox");
                 sconf->delivery_mode = DELIVER_MBOX;
             }
-        }
-    }
+        } else goto unknown;
+    } else goto unknown;
 
+    return 1;
+
+unknown:
+    /* not just a warning: it could be a misspelt "enable_spf" */
+    logger_log(ERR, "Unknown or repeated setting %s in [%s]", k, s);
+    conf_fatal = 1;
     return 1;
 }
 
@@ -227,9 +234,13 @@ int main(int argc, char **argv) {
     config->max_conn = 256;
     config->max_conn_ip = 16;
     config->timeout = 300;
-    if (ini_parse(argc == 2 ? argv[1] : "barid.ini", server_conf, config) < 0) {
+    i = ini_parse(argc == 2 ? argv[1] : "barid.ini", server_conf, config);
+    if (i < 0) {
         logger_log(ERR, "Could not load configuration file %s", argc == 2 ? argv[1] : "barid.ini");
         return -__LINE__;
+    } else if (i > 0) {
+        logger_log(ERR, "Syntax error on line %d of the configuration file", i);
+        conf_fatal = 1;
     }
     if (conf_fatal) {
         logger_log(ERR, "Not starting because of configuration errors");
