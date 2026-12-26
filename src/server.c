@@ -23,6 +23,12 @@
 #include <sched.h>
 /* waitpid() */
 #include <sys/wait.h>
+/* poll() */
+#include <poll.h>
+/* getpwnam() */
+#include <pwd.h>
+/* setgroups() */
+#include <grp.h>
 /* ini_parse */
 #include "ini.h"
 /* SPF_server_new(), SPF_server_free() */
@@ -71,6 +77,7 @@ static int server_conf(void *c, const char *s, const char *k, const char *v) {
         if (!strcmp(k, "host") && !sconf->host) sconf->host = strdup(v);
         else if (!strcmp(k, "domains") && !sconf->domains) sconf->domains = strdup(v);
         else if (!strcmp(k, "accounts") && !sconf->accounts) sconf->accounts = strdup(v);
+        else if (!strcmp(k, "user") && !sconf->user) sconf->user = strdup(v);
     } else if (!strcmp(s, "workers")) {
         if (!strcmp(k, "network")) {
             sconf->network = atoi(v);
@@ -107,6 +114,21 @@ static int server_conf(void *c, const char *s, const char *k, const char *v) {
                 logger_log(WARN, "Invalid port, using default %d", z);
             }
             sconf->bind.sin6_port = htons((short)z);
+        } else if (!strcmp(k, "max_connections") || !strcmp(k, "max_connections_per_ip") ||
+                   !strcmp(k, "timeout")) {
+            char *end;
+            long n = strtol(v, &end, 10);
+
+            if (end == v || *end || n < 0 || n > 1000000) {
+                logger_log(ERR, "Invalid value %s for %s", v, k);
+                conf_fatal = 1;
+            } else if (!strcmp(k, "max_connections")) {
+                sconf->max_conn = (int)n;
+            } else if (!strcmp(k, "max_connections_per_ip")) {
+                sconf->max_conn_ip = (int)n;
+            } else {
+                sconf->timeout = (int)n;
+            }
         }
     } else if (!strcmp(s, "ssl")) {
         if (!strcmp(k, "key") && !sconf->ssl_key) {
@@ -168,6 +190,51 @@ static int server_conf(void *c, const char *s, const char *k, const char *v) {
     return 1;
 }
 
+/* switch to the configured user, for good */
+static int drop_privileges(const char *user) {
+    struct passwd *pw;
+
+    pw = getpwnam(user);
+    if (!pw) {
+        logger_log(ERR, "Unknown user %s", user);
+        return -1;
+    }
+
+    /* nothing to do if we already are that user */
+    if (getuid() == pw->pw_uid && geteuid() == pw->pw_uid &&
+        getgid() == pw->pw_gid && getegid() == pw->pw_gid)
+        return 0;
+
+    if (setgroups(1, &(pw->pw_gid)) || setgid(pw->pw_gid) || setuid(pw->pw_uid)) {
+        logger_log(ERR, "Could not switch to user %s: %s", user, strerror(errno));
+        return -1;
+    }
+
+    /* make sure there is no way back */
+    if (pw->pw_uid != 0 && (setuid(0) == 0 || seteuid(0) == 0)) {
+        logger_log(ERR, "Could still regain root after switching to user %s", user);
+        return -1;
+    }
+
+    logger_log(INFO, "Running as user %s", user);
+    return 0;
+}
+
+/* turn away a connection over the limits (at most one log line a second) */
+static void refuse_client(int cfd) {
+    static const char msg[] = "421 TOO MANY CONNECTIONS\r\n";
+    static time_t last = 0;
+    time_t now = time(NULL);
+
+    if (write(cfd, msg, sizeof(msg) - 1) < 0) { /* we're closing it anyway */ }
+    close(cfd);
+
+    if (now != last) {
+        last = now;
+        logger_log(WARN, "Too many connections, turning clients away");
+    }
+}
+
 /* signal handler */
 static void cleanup(int signum) {
     if (signum != SIGHUP) running = 0;
@@ -181,6 +248,10 @@ int main(int argc, char **argv) {
     struct serworker *serworkers;
     struct epoll_event epint = {0};
     struct sigaction action;
+    struct pollfd lfd;
+    struct sockaddr_storage peer;
+    socklen_t peerlen;
+    struct client *client;
 
     config = calloc(sizeof(struct barid_conf), 1);
     if (!config) return -__LINE__;
@@ -194,6 +265,9 @@ int main(int argc, char **argv) {
 
     /* load configuration */
     config->bind.sin6_family = AF_INET6;
+    config->max_conn = 256;
+    config->max_conn_ip = 16;
+    config->timeout = 300;
     if (ini_parse(argc == 2 ? argv[1] : "barid.ini", server_conf, config) < 0) {
         logger_log(ERR, "Could not load configuration file %s", argc == 2 ? argv[1] : "barid.ini");
         return -__LINE__;
@@ -247,6 +321,17 @@ int main(int argc, char **argv) {
     /* listen and check for failures */
     if (listen(sfd, 1024) < 0) {
         logger_log(ERR, "Could not begin listening for network connections!");
+        return -__LINE__;
+    }
+
+    /* accept() must not block if a client is gone by the time we get to it */
+    if ((flg = fcntl(sfd, F_GETFL, 0)) < 0 || fcntl(sfd, F_SETFL, flg | O_NONBLOCK) < 0) {
+        logger_log(ERR, "Could not set the listening socket nonblocking!");
+        return -__LINE__;
+    }
+
+    /* the port is open and the TLS key loaded: no more need for root */
+    if (config->user && drop_privileges(config->user)) {
         return -__LINE__;
     }
 
@@ -357,9 +442,18 @@ int main(int argc, char **argv) {
     sigaction(SIGPIPE, &action, NULL);
 
     /* loop forever! */
+    lfd.fd = sfd;
+    lfd.events = POLLIN;
     while (running) {
+        /* wait for a connection, waking up every second to check for idle
+         * clients (and for a stop signal another thread may have caught) */
+        flg = poll(&lfd, 1, 1000);
+        networker_reap(config->timeout);
+        if (flg <= 0) continue;
+
         /* accept a connection */
-        if ((cfd = accept(sfd, NULL, NULL)) < 0) {
+        peerlen = sizeof(peer);
+        if ((cfd = accept4(sfd, (struct sockaddr *)&peer, &peerlen, SOCK_NONBLOCK | SOCK_CLOEXEC)) < 0) {
             switch (errno) {
             case EINTR:
                 /* a signal; check if we should stop */
@@ -382,35 +476,28 @@ int main(int argc, char **argv) {
             }
         }
 
-        /* set this socket non-blocking */
-        if ((flg = fcntl(cfd, F_GETFL, 0)) < 0) {
-            logger_log(WARN, "Failed to set incoming socket nonblocking!");
-            close(cfd);
-            continue;
-        }
-        if (fcntl(cfd, F_SETFL, flg | O_NONBLOCK)) {
-            logger_log(WARN, "Failed to set incoming socket nonblocking!");
-            close(cfd);
-            continue;
-        }
-
         /* allocate memory for the client */
-        if (!(epint.data.ptr = calloc(1, sizeof(struct client)))) {
+        if (!(client = calloc(1, sizeof(struct client)))) {
             logger_log(WARN, "Server out of memory when accepting client!");
             close(cfd);
             continue;
         }
-        ((struct client *)(epint.data.ptr))->cfd = cfd;
-        ((struct client *)(epint.data.ptr))->state = S_BRANDNEW;
-        ((struct client *)(epint.data.ptr))->bio = 0;
-        ((struct client *)(epint.data.ptr))->ssl = NULL;
-        ((struct client *)(epint.data.ptr))->mail = NULL;
+        client->cfd = cfd;
+        client->state = S_BRANDNEW;
+        memcpy(&(client->peer), &peer, peerlen < sizeof(peer) ? peerlen : sizeof(peer));
+
+        /* enforce the connection limits */
+        if (networker_track(client, config->max_conn, config->max_conn_ip)) {
+            refuse_client(cfd);
+            free(client);
+            continue;
+        }
 
         /* add it to the epoll interest list */
+        epint.data.ptr = client;
         if (epoll_ctl(efd, EPOLL_CTL_ADD, cfd, &epint) < 0) {
             logger_log(WARN, "Failed to initialize incoming connection!");
-            free(epint.data.ptr);
-            close(cfd);
+            networker_drop(client);
             continue;
         }
     }

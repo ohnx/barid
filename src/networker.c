@@ -28,9 +28,107 @@
 #define str(s) #s
 
 #include <errno.h>
+/* pthread_mutex_lock() */
+#include <pthread.h>
+/* shutdown() */
+#include <sys/socket.h>
+/* clock_gettime() */
+#include <time.h>
+
+/* every connected client, for the connection limits and the idle timeout */
+static pthread_mutex_t clients_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct client *clients = NULL;
+static int clients_n = 0;
+
+static time_t networker_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec;
+}
+
+static int networker_sameip(const struct sockaddr_storage *a, const struct sockaddr_storage *b) {
+    if (a->ss_family != b->ss_family) return 0;
+    if (a->ss_family == AF_INET6)
+        return !memcmp(&(((const struct sockaddr_in6 *)a)->sin6_addr),
+                       &(((const struct sockaddr_in6 *)b)->sin6_addr), sizeof(struct in6_addr));
+    if (a->ss_family == AF_INET)
+        return ((const struct sockaddr_in *)a)->sin_addr.s_addr ==
+               ((const struct sockaddr_in *)b)->sin_addr.s_addr;
+    return 0;
+}
+
+/*
+ * start keeping track of a newly accepted client (client->peer must be set).
+ * returns -1, and does nothing, if that would make more than max_total
+ * clients, or more than max_per_ip from the client's address (0 = no limit).
+ */
+int networker_track(struct client *client, int max_total, int max_per_ip) {
+    struct client *c;
+    int n = 0;
+
+    pthread_mutex_lock(&clients_lock);
+    if (max_total > 0 && clients_n >= max_total) goto full;
+    if (max_per_ip > 0) {
+        for (c = clients; c; c = c->next)
+            if (networker_sameip(&(c->peer), &(client->peer)) && ++n >= max_per_ip) goto full;
+    }
+
+    client->last_active = networker_now();
+    client->prev = NULL;
+    client->next = clients;
+    if (clients) clients->prev = client;
+    clients = client;
+    clients_n++;
+    client->tracked = 1;
+    pthread_mutex_unlock(&clients_lock);
+    return 0;
+
+full:
+    pthread_mutex_unlock(&clients_lock);
+    return -1;
+}
+
+static void networker_untrack(struct client *client) {
+    pthread_mutex_lock(&clients_lock);
+    if (client->tracked) {
+        if (client->prev) client->prev->next = client->next;
+        else clients = client->next;
+        if (client->next) client->next->prev = client->prev;
+        clients_n--;
+        client->tracked = 0;
+    }
+    pthread_mutex_unlock(&clients_lock);
+}
+
+static void networker_touch(struct client *client) {
+    pthread_mutex_lock(&clients_lock);
+    client->last_active = networker_now();
+    pthread_mutex_unlock(&clients_lock);
+}
+
+/*
+ * disconnect clients that have done nothing for more than timeout seconds.
+ * shutting the socket down makes epoll report it, and the worker that gets
+ * that event drops the client. (clients are taken off the list before their
+ * socket is closed, so this never touches a closed or reused descriptor.)
+ */
+void networker_reap(int timeout) {
+    struct client *c;
+    time_t now;
+
+    if (timeout <= 0) return;
+    now = networker_now();
+
+    pthread_mutex_lock(&clients_lock);
+    for (c = clients; c; c = c->next)
+        if (now - c->last_active > timeout)
+            shutdown(c->cfd, SHUT_RDWR);
+    pthread_mutex_unlock(&clients_lock);
+}
 
 /* free everything associated with a client */
 void networker_drop(struct client *client) {
+    networker_untrack(client);
     net_close(client);
     if (client->mail) mail_destroy(client->mail);
     free(client);
@@ -445,6 +543,9 @@ void *networker_loop(void *z) {
             break;
         }
         client = (struct client *)(epevnt.data.ptr);
+
+        /* not idle */
+        networker_touch(client);
 
         switch (networker_process(self, client, epevnt.events)) {
         case NW_KEEP:

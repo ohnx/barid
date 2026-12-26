@@ -58,5 +58,7 @@ enum nw_result {
 
 enum nw_result networker_process(struct networker *self, struct client *client, uint32_t events);
 void networker_drop(struct client *client);
+int networker_track(struct client *client, int max_total, int max_per_ip);
+void networker_reap(int timeout);
 
 #endif /* __NETWORKER_H_INC */

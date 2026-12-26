@@ -5,6 +5,8 @@
 #include <stdio.h>
 /* sig_atomic_t */
 #include <signal.h>
+/* time_t */
+#include <time.h>
 /* struct sockaddr_in6 */
 #include <netinet/in.h>
 /* mbedtls_ssl_context */
@@ -48,12 +50,16 @@ struct barid_conf {
     char *host;
     char *domains;
     char *accounts;
+    /* user to run as once the port is open (NULL: don't switch) */
+    char *user;
 
     /* workers */
     int network, delivery;
 
     /* network */
     struct sockaddr_in6 bind;
+    /* connection limits (0 = no limit) and idle timeout in seconds (0 = none) */
+    int max_conn, max_conn_ip, timeout;
 
     /* ssl */
     char *ssl_key;
@@ -87,6 +93,14 @@ enum state {
 
 /* handle for clients */
 struct client {
+    /* list of all clients, for the connection limits and idle timeout
+     * (owned by networker.c, under its lock) */
+    struct client *prev, *next;
+    char tracked;
+    time_t last_active;
+    /* the client's address */
+    struct sockaddr_storage peer;
+
     /* client file descriptor */
     int cfd;
     /* the state of the client */

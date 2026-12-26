@@ -13,3 +13,11 @@ barid is multi-threaded, can receive secured email using STARTTLS, supports
 checking SPF records to verify senders, and is 100% IPv6-compatible. barid
 stores received mails in the Mbox format, but other methods are planned for in
 the future(tm).
+
+Mailboxes are written to files in the directory barid is started in, named
+after the recipient's account (the part of the address before any '+', which
+must be 1-64 letters, digits, '.', '_' or '-' and start with a letter or
+digit). Run barid in a directory of its own, ideally with an explicit list of
+accounts in barid.ini, and set `user` if it is started as root.
+
+Fuzzing harnesses are in fuzz/ (see fuzz/README.md).
