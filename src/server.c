@@ -31,8 +31,8 @@
 #include <grp.h>
 /* ini_parse */
 #include "ini.h"
-/* SPF_server_new(), SPF_server_free() */
-#include "spf.h"
+/* spfcheck_new(), spfcheck_free() */
+#include "spfcheck.h"
 
 /* MAIL_VER, struct barid_conf */
 #include "common.h"
@@ -152,26 +152,12 @@ static int server_conf(void *c, const char *s, const char *k, const char *v) {
     } else if (!strcmp(s, "delivery")) {
         if (!strcmp(k, "enable_spf")) {
             if (!strcmp(v, "true") || !strcmp(v, "1")) {
-#ifdef DEBUG
-                sconf->spf_server = SPF_server_new(SPF_DNS_CACHE, 1);
-#else
-                sconf->spf_server = SPF_server_new(SPF_DNS_CACHE, 0);
-#endif
-                if (!sconf->spf_server) {
-                    logger_log(WARN, "SPF disabled due to setup error");
-                }
+                sconf->spf_enabled = 1;
             } else if (!strcmp(v, "false") || !strcmp(v, "0")) {
-                sconf->spf_server = NULL;
+                sconf->spf_enabled = 0;
             } else {
                 logger_log(WARN, "Invalid option for enable_spf in delivery, using default true");
-#ifdef DEBUG
-                sconf->spf_server = SPF_server_new(SPF_DNS_CACHE, 1);
-#else
-                sconf->spf_server = SPF_server_new(SPF_DNS_CACHE, 0);
-#endif
-                if (!sconf->spf_server) {
-                    logger_log(WARN, "SPF disabled due to setup error");
-                }
+                sconf->spf_enabled = 1;
             }
         } else if (!strcmp(k, "mode")) {
             if (!strcmp(v, "mbox")) {
@@ -401,6 +387,19 @@ int main(int argc, char **argv) {
         /* create swork workers */
         serworkers[i].pfd = pfd[0]; /* read end */
         serworkers[i].sconf = config;
+        serworkers[i].spf = NULL;
+        if (config->spf_enabled) {
+#ifdef DEBUG
+            serworkers[i].spf = spfcheck_new(NULL, 1);
+#else
+            serworkers[i].spf = spfcheck_new(NULL, 0);
+#endif
+            /* don't run without the SPF checks that were asked for */
+            if (!serworkers[i].spf) {
+                logger_log(ERR, "Failed to set up SPF checks");
+                exit(-__LINE__);
+            }
+        }
 
 #ifndef USE_PTHREADS
         /* allocate stack for child */
@@ -526,6 +525,7 @@ int main(int argc, char **argv) {
         pthread_kill(serworkers[i].thread, SIGTERM);
         pthread_join(serworkers[i].thread, NULL);
 #endif
+        spfcheck_free(serworkers[i].spf);
     }
     free(serworkers);
 
@@ -535,11 +535,6 @@ int main(int argc, char **argv) {
     free(config->host);
     free(config->domains);
     free(config->accounts);
-    if (config->spf_server) {
-        SPF_server_free(config->spf_server);
-        config->spf_server = NULL;
-    }
-
     free(config);
 
     return 0;

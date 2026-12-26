@@ -9,7 +9,7 @@ HARDEN?=-O2 -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2
 HARDEN_LD?=-Wl,-z,relro -Wl,-z,now
 
 OBJ=objs/server.o objs/logger.o objs/networker.o objs/serworker.o objs/net.o
-OBJ+=objs/smtp.o objs/mail.o objs/mail_serialize.o
+OBJ+=objs/smtp.o objs/mail.o objs/mail_serialize.o objs/spfcheck.o
 OUTPUT=barid
 
 default: $(OUTPUT)
@@ -79,9 +79,9 @@ fuzz/fuzz_smtp: fuzz/fuzz_smtp.c $(FUZZ_OBJ) dist/libmbedtls.a dist/libspf2.a di
 
 # libspf2 is compiled from source here so the fuzzer gets coverage inside it
 # (fuzz/spf.ignorelist: known, harmless undefined behaviour in libspf2)
-fuzz/fuzz_spf: fuzz/fuzz_spf.c fuzz/spf.ignorelist dist/libspf2.a
-	$(FUZZ_CC) -o $@ $< $(SPF_SRC) -w -include string.h -DHAVE_CONFIG_H -Idist/libspf2 \
-		-Idist/libspf2/src/include -Idist/libspf2/src/libspf2 \
+fuzz/fuzz_spf: fuzz/fuzz_spf.c src/spfcheck.c include/spfcheck.h fuzz/spf.ignorelist dist/libspf2.a
+	$(FUZZ_CC) -o $@ $< src/spfcheck.c $(SPF_SRC) -w -include string.h -DHAVE_CONFIG_H \
+		-Iinclude -Idist/libspf2 -Idist/libspf2/src/include -Idist/libspf2/src/libspf2 \
 		$(FUZZ_FLAGS) -fsanitize-ignorelist=fuzz/spf.ignorelist -fsanitize=fuzzer -l:libresolv.a
 
 .PHONY: fuzz

@@ -1,6 +1,9 @@
 #ifndef __SERWORKER_H_INC
 #define __SERWORKER_H_INC
 
+/* struct spfcheck */
+#include "spfcheck.h"
+
 int serworker_deliver(int fd, struct mail *mail);
 #ifndef USE_PTHREADS
 int serworker_loop(void *z);
@@ -22,6 +25,9 @@ struct serworker {
 
     /* main barid config */
     struct barid_conf *sconf;
+
+    /* SPF checker for this worker (NULL when SPF is off) */
+    struct spfcheck *spf;
 
     /* serialization fd */
     int pfd;

@@ -11,8 +11,6 @@
 #include <netinet/in.h>
 /* mbedtls_ssl_context */
 #include "mbedtls/ssl.h"
-/*SPF_server_t*/
-#include "spf.h"
 
 /* (the limits below can be overridden at compile time, e.g. by the fuzzers) */
 
@@ -67,7 +65,7 @@ struct barid_conf {
     char ssl_enabled;
 
     /* delivery */
-    SPF_server_t *spf_server;
+    char spf_enabled;
     enum delivery_mode delivery_mode;
 };
 
