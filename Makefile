@@ -30,7 +30,8 @@ dist/libinih.a:
 	cd dist/inih; $(CC) -c -o ini.o ini.c $(CFLAGS) $(EXTRA)
 	ar rcs dist/libinih.a dist/inih/ini.o
 
-objs/%.o: src/%.c
+# every object depends on every header: struct layouts are shared
+objs/%.o: src/%.c $(wildcard include/*.h)
 	@mkdir -p objs/
 	$(CC) -c -o $@ $< $(CFLAGS) $(EXTRA)
 
@@ -55,7 +56,7 @@ FUZZ_LIMITS?=-DLARGEBUF=128 -DMAIL_MAX_TO_C=512 -DMAIL_MAX_DATA_C=2048
 FUZZ_OBJ=$(patsubst objs/%.o,objs/fuzz/%.o,$(filter-out objs/server.o,$(OBJ)))
 SPF_SRC=$(filter-out %/spf_win32.c %/spf_dns_windns.c,$(wildcard dist/libspf2/src/libspf2/spf_*.c))
 
-objs/fuzz/%.o: src/%.c
+objs/fuzz/%.o: src/%.c $(wildcard include/*.h)
 	@mkdir -p objs/fuzz/
 	$(FUZZ_CC) -c -o $@ $< $(CFLAGS) $(FUZZ_FLAGS) $(FUZZ_LIMITS) -fsanitize=fuzzer-no-link
 
