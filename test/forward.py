@@ -29,6 +29,11 @@ def test(fn):
     TESTS[fn.__name__] = fn
 
 
+def slow_test(fn):
+    if SLOW:
+        test(fn)
+
+
 class Upstream:
     """The other server. It answers each step with replies[step], which is bytes,
     a function that makes them from the line, b"" (hang up) or None (silence)."""
@@ -347,10 +352,8 @@ def says_nothing():
         assert time.time() - start < (320 if SLOW else 45)
 
 
-@test
+@slow_test
 def stops_reading():
-    if not SLOW:
-        return
     up = Upstream()
     session = up.session
 
