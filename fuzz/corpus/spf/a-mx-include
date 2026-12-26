@@ -1,0 +1,4 @@
+fuzz.test
+v=spf1 a mx include:inc.fuzz.test -all
+
+198.51.100.1

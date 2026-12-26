@@ -12,15 +12,23 @@
 /*SPF_server_t*/
 #include "spf.h"
 
+/* (the limits below can be overridden at compile time, e.g. by the fuzzers) */
+
 /* max length of an email's recipients (in bytes)
  * 512 recipients @ 256 bytes per email = 131072 B (128 KiB) */
+#ifndef MAIL_MAX_TO_C
 #define MAIL_MAX_TO_C           131072
+#endif
 
 /* max length of an email (in bytes) - default is 16777216 B (16 MiB) */
+#ifndef MAIL_MAX_DATA_C
 #define MAIL_MAX_DATA_C         16777216
+#endif
 
 /* buffer for a single line of input from a client */
+#ifndef LARGEBUF
 #define LARGEBUF                4096
+#endif
 
 /* delivery mode */
 enum delivery_mode {

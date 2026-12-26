@@ -1,0 +1,14 @@
+MAIL
+RCPT TO:<x@example.com>
+DATA
+EHLO
+EHLO x
+MAIL FROM:nobrackets
+MAIL FROM:<no-at>
+MAIL FROM:<a@b>
+RCPT TO:<.dot@example.com>
+RCPT TO:</x@example.com>
+RCPT TO:<@example.com>
+RCPT TO:<x@example.org>
+BOGUS
+QUIT

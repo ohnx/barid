@@ -4,3 +4,11 @@ barid
 *.so
 *.a
 barid.ini
+fuzz/fuzz_smtp
+fuzz/fuzz_spf
+crash-*
+leak-*
+timeout-*
+oom-*
+slow-unit-*
+fuzz-*.log

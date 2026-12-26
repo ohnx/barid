@@ -1,0 +1,4 @@
+fuzz.test
+v=spf1 exists:%{l1r+-}.%{d2}._spf.%{D} exp=exp.fuzz.test -all
+You are not allowed: %{S} from %{I} (%{c}) for %{r}
+198.51.100.7

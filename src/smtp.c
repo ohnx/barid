@@ -42,7 +42,7 @@ int smtp_gendynamic(struct barid_conf *sconf) {
     return 0;
 }
 
-void smtp_freedynamic() {
+void smtp_freedynamic(void) {
     free(greeting_220);
 }
 

@@ -1,0 +1,4 @@
+b.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+v=spf1 exists:%{Dr}.x -all
+
+192.0.2.1

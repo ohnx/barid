@@ -1,0 +1,4 @@
+fuzz.test
+v=spf1 -all exp=exp.fuzz.test
+%{i} %{p} %{v} %{h} %{t} %{ir}.%{v}._spf.%{d2} %% %_ %-
+192.0.2.9

@@ -1,0 +1,4 @@
+fuzz.test
+v=spf1 ptr:fuzz.test ip6:2001:db8::/32 ?all
+
+2001:db8::1

@@ -1,0 +1,8 @@
+!
+EHLO x
+MAIL FROM:<s@remote.example>
+RCPT TO:<alice@example.com>
+DATA
+chunked
+.
+QUIT

@@ -1,0 +1,14 @@
+EHLO x
+MAIL FROM:<sender@remote.example>
+RCPT TO:<alice@example.com>
+DATA
+From the top
+..dot stuffed
+.
+MAIL FROM:<s@r.example>
+RCPT TO:<(comment)bob@example.com>
+DATA
+bare
+LF and From inside
+.
+QUIT
