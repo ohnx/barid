@@ -17,9 +17,12 @@ default: $(OUTPUT)
 #                                SOURCES STUFF                                 #
 ################################################################################
 
+# the network workers share the TLS key, so mbed TLS needs its locks. nothing
+# locks the table that it would otherwise keep with an EC key to go faster
 dist/libmbedtls.a:
 	-@git submodule update --init --recursive
-	cd dist/mbedtls; scripts/config.pl set MBEDTLS_THREADING_C; scripts/config.pl set MBEDTLS_THREADING_PTHREAD;
+	cd dist/mbedtls; scripts/config.pl set MBEDTLS_THREADING_C; scripts/config.pl set MBEDTLS_THREADING_PTHREAD; \
+		scripts/config.pl set MBEDTLS_ECP_FIXED_POINT_OPTIM 0
 	$(MAKE) lib -C dist/mbedtls
 	cp dist/mbedtls/library/*.a dist/
 
