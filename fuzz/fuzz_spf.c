@@ -83,7 +83,9 @@ int __wrap_res_nquery(res_state st, const char *name, int class, int type,
     int n, more, count = 0;
     size_t i, len, part;
 
-    if (++lookups > SPFCHECK_MAX_LOOKUPS) abort();
+    /* (libspf2 asks again, with a larger buffer, if an answer is over 2 KB: only
+     * its first try is a lookup) */
+    if (anslen <= 2048 && ++lookups > SPFCHECK_MAX_LOOKUPS) abort();
 
     /* the question (this fails for names that can't exist, as it really does) */
     memset(h, 0, HFIXEDSZ);
