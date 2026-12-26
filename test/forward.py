@@ -1,0 +1,459 @@
+#!/usr/bin/env python3
+"""
+Tests for the delivery mode "forward", with a fake server to forward mails to.
+
+    test/forward.py [--slow] [path to barid] [names of tests]
+
+They run at the same time, each with a barid of its own, and take about half a
+minute because of FORWARD_TIMEOUT. The ones that need more than that, such as
+waiting for FORWARD_TIMEOUT_MAIL, only run with --slow.
+"""
+import concurrent.futures
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ARGS = [a for a in sys.argv[1:] if a != "--slow"]
+SLOW = "--slow" in sys.argv
+BARID = os.path.abspath(ARGS[0] if ARGS else "barid")
+STEPS = ["PROXY", "EHLO", "MAIL", "RCPT", "DATA", "."]
+MAIL = b"Subject: hi\r\n\r\nhello\r\n"
+TESTS = {}
+
+
+def test(fn):
+    TESTS[fn.__name__] = fn
+
+
+class Upstream:
+    """The other server. It answers each step with replies[step], which is bytes,
+    a function that makes them from the line, b"" (hang up) or None (silence)."""
+
+    def __init__(self, **replies):
+        self.replies = {"PROXY": b"220 up.example ESMTP\r\n",
+                        "EHLO": b"250-up.example hello\r\n250-SIZE 1000\r\n250 8BITMIME\r\n",
+                        "MAIL": b"250 2.1.0 OK\r\n", "RCPT": b"250 2.1.5 OK\r\n",
+                        "DATA": b"354 go ahead\r\n", ".": b"250 2.0.0 queued as 1\r\n"}
+        self.replies.update(replies)
+        self.conns = []
+        self.sock = socket.create_server(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            conn = {"lines": [], "mail": None, "closed": threading.Event()}
+            sock = self.sock.accept()[0]
+            self.conns.append(conn)
+            threading.Thread(target=self.serve, args=(sock, conn), daemon=True).start()
+
+    def serve(self, sock, conn):
+        try:
+            self.session(sock, conn)
+        except OSError:
+            pass
+        sock.close()
+        conn["closed"].set()
+
+    def session(self, sock, conn):
+        buf = b""
+        mail = None
+        while True:
+            while b"\r\n" not in buf:
+                more = sock.recv(65536)
+                if not more:
+                    return
+                buf += more
+            line, buf = buf.split(b"\r\n", 1)
+            if mail is not None and line != b".":
+                mail.append(line + b"\r\n")
+                continue
+            conn["lines"].append(line)
+            if mail is not None:
+                step, conn["mail"], mail = ".", b"".join(mail), None
+            else:
+                step = line.split(b" ")[0].decode("latin1")
+            reply = self.replies.get(step)
+            if callable(reply):
+                reply = reply(line)
+            if reply is None and step != "QUIT":
+                time.sleep(1000)
+            if not reply:
+                return
+            sock.sendall(reply)
+            if step == "DATA" and reply[:3] == b"354":
+                mail = []
+
+
+class Barid:
+    def __init__(self, forward_to=None, mode="mode = forward", conf="", stores=()):
+        self.stores = stores
+        self.tmp = tempfile.TemporaryDirectory(prefix="barid-")
+        self.dir = self.tmp.name
+        with socket.create_server(("127.0.0.1", 0)) as s:
+            self.port = s.getsockname()[1]
+        with open(self.dir + "/barid.ini", "w") as f:
+            f.write("[general]\ndomains = example.com\n[network]\nbind = 127.0.0.1\nport = %d\n"
+                    "[delivery]\nenable_spf = false\n%s\n" % (self.port, mode))
+            if forward_to:
+                f.write("[forward]\nhost = 127.0.0.1\nport = %d\n" % forward_to)
+            f.write(conf)
+        self.log = open(self.dir + "/log", "w+")
+        self.proc = subprocess.Popen([BARID, "barid.ini"], cwd=self.dir, stderr=self.log)
+
+    def output(self):
+        self.log.seek(0)
+        return self.log.read()
+
+    def __enter__(self):
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", self.port)).close()
+                return self
+            except ConnectionError:
+                assert self.proc.poll() is None, "barid didn't start: " + self.output()
+                time.sleep(0.05)
+
+    def __exit__(self, kind, *exc):
+        stopped = self.proc.poll()
+        self.proc.kill()
+        self.proc.wait()
+        files = set(os.listdir(self.dir)) - {"barid.ini", "log"}
+        output = self.output()
+        self.log.close()
+        self.tmp.cleanup()
+        if kind is None:
+            assert stopped is None, "barid stopped: " + output
+            assert files == set(self.stores), "files stored: %s" % files
+
+
+class Client:
+    def __init__(self, barid, hello=b"EHLO client.example"):
+        self.sock = socket.create_connection(("127.0.0.1", barid.port), timeout=400)
+        self.file = self.sock.makefile("rb")
+        assert self.reply()[:4] == b"220 "
+        self.hello = self.cmd(hello)
+
+    def reply(self):
+        text = b""
+        while text[-1:] != b"\n" or line[3:4] == b"-":
+            line = self.file.readline()
+            assert line, "barid hung up"
+            text += line
+        return text
+
+    def cmd(self, line):
+        self.sock.sendall(line + b"\r\n")
+        return self.reply()
+
+    def mail(self, mail=MAIL, sender=b"<a@b.example>", rcpts=(b"<c@example.com>",)):
+        """returns the reply to each recipient, and to the mail"""
+        eq(self.cmd(b"MAIL FROM:" + sender), b"250 OK\r\n")
+        replies = [self.cmd(b"RCPT TO:" + r) for r in rcpts]
+        if self.cmd(b"DATA")[:3] == b"354":
+            self.sock.sendall(mail)
+            replies.append(self.cmd(b"."))
+        return replies
+
+    def close(self):
+        self.file.close()
+        self.sock.close()
+
+
+def eq(got, want):
+    assert got == want, "got %r instead of %r" % (got, want)
+
+
+TRY_AGAIN = b"451 TRY AGAIN LATER\r\n"
+RCPT_OK = b"250 2.1.5 OK\r\n"
+MAIL_OK = b"250 2.0.0 queued as 1\r\n"
+
+
+@test
+def passes_everything_on():
+    mail = (b"From: x\r\nSubject: \xff\x80 caf\xc3\xa9\t \r\n\r\nFrom here on\r\n>From there\r\n..\r\n"
+            b"...two dots\r\n..one dot \r\n\r\n" + b"x" * 4000 + b"\r\n\r\n\r\n")
+    up = Upstream()
+    with Barid(up.port) as b:
+        c = Client(b)
+        eq(c.mail(mail), [RCPT_OK, MAIL_OK])
+        conn, = up.conns
+        assert conn["closed"].wait(5)
+        eq(conn["lines"], [b"PROXY TCP4 127.0.0.1 127.0.0.1 %d %d" % (c.sock.getsockname()[1], b.port),
+                           b"EHLO client.example", b"MAIL FROM:<a@b.example>", b"RCPT TO:<c@example.com>",
+                           b"DATA", b".", b"QUIT"])
+        eq(conn["mail"], mail)
+        # the end of an empty mail has to follow an empty line, or a server may not see it
+        eq(c.mail(b""), [RCPT_OK, MAIL_OK])
+        eq(up.conns[1]["mail"], b"\r\n")
+
+
+@test
+def relays_the_answer_for_each_recipient():
+    answers = {b"no": b"550-5.1.2 Not here\r\n550 5.1.2 at all\r\n", b"later": b"452 4.2.2 Full\r\n",
+               b"moved": b"251 2.1.5 Moved\r\n"}
+    up = Upstream(RCPT=lambda line: answers.get(line[9:].split(b"@")[0], RCPT_OK))
+    with Barid(up.port) as b:
+        c = Client(b)
+        eq(c.mail(rcpts=[b"<no@example.com>"]), [answers[b"no"]])
+        eq(c.cmd(b"RSET"), b"250 OK\r\n")
+        eq(c.mail(rcpts=[b"<no@example.com>", b"<c@EXAMPLE.com>", b"<c@example.org>", b"<moved@example.com>",
+                         b"<later@example.com>"]),
+           [answers[b"no"], RCPT_OK, b"550 USER NOT LOCAL\r\n", answers[b"moved"], answers[b"later"], MAIL_OK])
+        eq(up.conns[1]["lines"][3:7], [b"RCPT TO:<no@example.com>", b"RCPT TO:<c@EXAMPLE.com>",
+                                       b"RCPT TO:<moved@example.com>", b"RCPT TO:<later@example.com>"])
+
+
+@test
+def checks_domains_first():
+    up = Upstream()
+    with Barid(up.port) as b:
+        eq(Client(b).mail(rcpts=[b"<c@example.org>", b"<c@sub.example.com>"]), [b"550 USER NOT LOCAL\r\n"] * 2)
+        eq(up.conns, [])
+
+
+@test
+def leaves_names_to_the_other_server():
+    names = [b"<%s@example.com>" % n for n in (b"o'neil+x=y/z", b'"john doe"', b"../../etc/passwd",
+                                               b"alice.lock", b"caf\xc3\xa9", b"x" * 300, b"c", b"c")]
+    up = Upstream()
+    with Barid(up.port, conf="[general]\naccounts = alice bob\n") as b:
+        eq(Client(b).mail(rcpts=names), [RCPT_OK] * len(names) + [MAIL_OK])
+        eq(up.conns[0]["lines"][3:3 + len(names)], [b"RCPT TO:" + n for n in names])
+        assert "ignoring the setting accounts" in b.output()
+
+
+@test
+def null_sender_and_8bitmime():
+    up = Upstream()
+    with Barid(up.port) as b:
+        c = Client(b)
+        eq(c.hello, b"250-barid mail server\r\n250-8BITMIME\r\n250 RSET\r\n")
+        for sender, passed_on in ((b"<>", b"<>"), (b"<> BODY=8BITMIME", b"<> BODY=8BITMIME"),
+                                  (b"<a@b.example> body=8bitMIME", b"<a@b.example> BODY=8BITMIME"),
+                                  (b"<a@b.example> BODY=7bit", b"<a@b.example>"), (b" <a@b.example>", b"<a@b.example>")):
+            eq(c.mail(sender=sender), [RCPT_OK, MAIL_OK])
+            eq(up.conns[-1]["lines"][2], b"MAIL FROM:" + passed_on)
+
+
+@test
+def refuses_bare_cr_and_lf():
+    up = Upstream()
+    with Barid(up.port) as b:
+        c = Client(b)
+        for bad in (b"a\nb", b"a\rb", b"a\r", b"\n", b"\r", b"a\r\n.\n", b"a\r\n.\r\r\nMAIL FROM:<x@y.example>",
+                    b"\n.\r\nMAIL FROM:<x@y.example>"):
+            eq(c.mail(b"Subject: x\r\n\r\n" + bad + b"\r\n"), [RCPT_OK, b"554 BAD MAIL DATA!\r\n"])
+            assert up.conns[-1]["closed"].wait(5)
+            eq(len(up.conns[-1]["lines"]), 4)
+        eq(c.mail(), [RCPT_OK, MAIL_OK])
+
+
+@test
+def refuses_addresses_with_two_meanings():
+    up = Upstream()
+    with Barid(up.port) as b:
+        c = Client(b)
+        for bad in (b"<a@evil.example> X=<a@b.example>", b"<a@b.example> SIZE=1", b"<a@b.example> BODY=BINARYMIME",
+                    b"<@evil.example:a@b.example>", b"<a@b@c.example>", b"<<a@b.example>>", b"< >", b"<a>", b"<>>",
+                    b"<a@b.example>\rDATA", b"<a@b.example>\nDATA", b"a@b.example", b"<a@b.example> BODY=8BITMIME X"):
+            eq(c.cmd(b"MAIL FROM:" + bad)[:2], b"50")
+        eq(c.cmd(b"MAIL FROM:<a@b.example>"), b"250 OK\r\n")
+        for bad in (b"<c@evil.example> X=<c@example.com>", b"<c@example.com> NOTIFY=NEVER", b"<c@example.com",
+                    b"<@evil.example:c@example.com>", b"<c@evil.example@example.com>", b"<<c@example.com>",
+                    b"<c@example.com>\nDATA", b"<c\r@example.com>", b"<@example.com>", b"<>"):
+            eq(c.cmd(b"RCPT TO:" + bad)[:2], b"50")
+        eq(up.conns, [])
+
+
+@test
+def nothing_there():
+    up = Upstream()
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        port = s.getsockname()[1]
+    with Barid(port) as b:
+        c = Client(b)
+        eq(c.mail(rcpts=[b"<c@example.com>", b"<d@example.com>"]), [TRY_AGAIN] * 2)
+        assert "Can't forward mail to 127.0.0.1 port %d: Connection refused" % port in b.output()
+        # the same client can go on once the server is up
+        up.sock = socket.create_server(("127.0.0.1", port))
+        threading.Thread(target=up.accept, daemon=True).start()
+        eq(c.cmd(b"RSET"), b"250 OK\r\n")
+        eq(c.mail(), [RCPT_OK, MAIL_OK])
+
+
+def fails_at(step, reply):
+    """what a mail gets if that is the answer to a step, and that the next one is fine"""
+    up = Upstream(**{step: reply})
+    normal = Upstream().replies[step]
+    with Barid(up.port) as b:
+        c = Client(b)
+        replies = c.mail()
+        up.replies[step] = normal
+        eq(c.cmd(b"RSET"), b"250 OK\r\n")
+        eq(c.mail(), [RCPT_OK, MAIL_OK])
+        eq(len(up.conns), 2)
+    return replies
+
+
+@test
+def hangs_up():
+    for step in STEPS:
+        eq(fails_at(step, b""), [RCPT_OK, TRY_AGAIN] if step in ("DATA", ".") else [TRY_AGAIN])
+
+
+@test
+def makes_no_sense():
+    for step in STEPS:
+        for reply in (b"hello\r\n", b"\r\n", b"25 OK\r\n", b"2500 OK\r\n", b"250_OK\r\n", b"250-OK\r\n251 OK\r\n",
+                      b"250 OK\r\n250 OK\r\n", b"250 O\0K\r\n", b"250 O\nK\r\n", b"250 O\rK\r\n", b"199 OK\r\n",
+                      b"650 OK\r\n", b"250 " + b"x" * 5000 + b"\r\n", b"250-x\r\n" * 1000 + b"250 x\r\n",
+                      b"421 4.3.2 Going away\r\n", b"250 x\r\n" if step == "DATA" else b"354 x\r\n"):
+            eq(fails_at(step, reply), [RCPT_OK, TRY_AGAIN] if step in ("DATA", ".") else [TRY_AGAIN])
+
+
+@test
+def refuses():
+    for step in STEPS:
+        for reply in (b"550 5.7.1 No\r\n", b"450-4.7.1 Not\r\n450 4.7.1 now\r\n"):
+            eq(fails_at(step, reply), [RCPT_OK, reply] if step in ("DATA", ".") else [reply])
+
+
+@test
+def is_not_set_up_for_proxy():
+    # the answer to the PROXY line, which arrives after the greeting
+    eq(fails_at("EHLO", b"500 5.5.1 Unknown command\r\n"), [TRY_AGAIN])
+
+
+@test
+def says_nothing():
+    steps = STEPS if SLOW else STEPS[:-1]
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        start = time.time()
+        for step, replies in zip(steps, pool.map(lambda step: fails_at(step, None), steps)):
+            eq(replies, [RCPT_OK, TRY_AGAIN] if step in ("DATA", ".") else [TRY_AGAIN])
+        assert time.time() - start < (320 if SLOW else 45)
+
+
+@test
+def stops_reading():
+    if not SLOW:
+        return
+    up = Upstream()
+    session = up.session
+
+    def stuck(sock, conn):
+        up.replies["DATA"] = lambda line: sock.sendall(b"354 go ahead\r\n") or time.sleep(1000)
+        session(sock, conn)
+    up.session = stuck
+    with Barid(up.port) as b:
+        eq(Client(b).mail((b"x" * 1000 + b"\r\n") * 15000), [RCPT_OK, TRY_AGAIN])
+
+
+@test
+def lost_after_a_recipient_was_accepted():
+    """the server has forgotten that recipient, so the client must not get a 250"""
+    up = Upstream(RCPT=lambda line: RCPT_OK if b"<c@" in line else b"")
+    with Barid(up.port) as b:
+        c = Client(b)
+        eq(c.mail(rcpts=[b"<c@example.com>", b"<d@example.com>", b"<c@example.com>"]),
+           [RCPT_OK, TRY_AGAIN, TRY_AGAIN, TRY_AGAIN])
+        eq(len(up.conns), 1)
+        eq(c.mail(), [RCPT_OK, MAIL_OK])
+
+
+@test
+def pipelining():
+    up = Upstream(RCPT=lambda line: b"250 %s\r\n" % line)
+    with Barid(up.port) as b:
+        c = Client(b)
+        one = (b"MAIL FROM:<a@b.example>\r\nRCPT TO:<c@example.com>\r\nRCPT TO:<c@example.org>\r\n"
+               b"RCPT TO:<d@example.com>\r\nDATA\r\n" + MAIL + b".\r\n")
+        c.sock.sendall(one + b"NOOP\r\n" + one + b"QUIT\r\n")
+        want = [b"250 OK", b"250 RCPT TO:<c@example.com>", b"550 USER NOT LOCAL", b"250 RCPT TO:<d@example.com>",
+                b"354 SEND DATA PLZ!", MAIL_OK[:-2]]
+        eq(c.file.read().split(b"\r\n"), want + [b"250 OK"] + want + [b"221 BYE", b""])
+        eq([conn["mail"] for conn in up.conns], [MAIL, MAIL])
+
+
+@test
+def hangs_up_when_the_client_gives_up():
+    up = Upstream()
+    with Barid(up.port) as b:
+        for give_up in (lambda c: c.cmd(b"RSET"), lambda c: c.cmd(b"QUIT"), Client.close):
+            c = Client(b)
+            c.cmd(b"MAIL FROM:<a@b.example>")
+            eq(c.cmd(b"RCPT TO:<c@example.com>"), RCPT_OK)
+            assert not up.conns[-1]["closed"].wait(0.1)
+            give_up(c)
+            assert up.conns[-1]["closed"].wait(5)
+            eq(len(up.conns[-1]["lines"]), 4)
+
+
+@test
+def many_at_once():
+    up = Upstream(RCPT=lambda line: time.sleep(0.01) or RCPT_OK)
+    with Barid(up.port, conf="[network]\nmax_connections_per_ip = 0\n") as b:
+        def one(n):
+            c = Client(b, b"EHLO client%d.example" % n)
+            for i in range(5):
+                eq(c.mail(b"I am %d\r\n" % n * 1000, b"<a%d@b.example>" % n, [b"<%d@example.com>" % n] * 3),
+                   [RCPT_OK] * 3 + [MAIL_OK])
+            return c.sock.getsockname()[1]
+        with concurrent.futures.ThreadPoolExecutor(50) as pool:
+            ports = list(pool.map(one, range(50)))
+        eq(len(up.conns), 250)
+        for conn in up.conns:
+            n = int(conn["mail"].split()[2])
+            eq(conn["mail"], b"I am %d\r\n" % n * 1000)
+            eq(conn["lines"][0].split()[4], b"%d" % ports[n])
+            eq(conn["lines"][1:4], [b"EHLO client%d.example" % n, b"MAIL FROM:<a%d@b.example>" % n,
+                                    b"RCPT TO:<%d@example.com>" % n])
+
+
+@test
+def settings():
+    good = "[forward]\nhost = 127.0.0.1\nport = 25\n"
+    for mode, conf in (("mode = forward", ""), ("mode = forward", "[forward]\nhost = 127.0.0.1\n"),
+                       ("mode = forward", "[forward]\nport = 25\n"), ("mode = forward", good.replace("25", "0")),
+                       ("mode = forward", good.replace("25", "65536")), ("mode = forward", good.replace("25", "smtp")),
+                       ("mode = forward", good.replace("127.0.0.1", "")), ("mode = forward", good + "tls = true\n"),
+                       ("mode = foward", good)):
+        b = Barid(mode=mode, conf=conf)
+        assert b.proc.wait(10) != 0
+        assert "Not starting because of configuration errors" in b.output()
+
+
+@test
+def mbox_is_still_the_default():
+    with Barid(mode="", stores=["c"]) as b:
+        c = Client(b)
+        eq(c.hello, b"250-barid mail server\r\n250 RSET\r\n")
+        eq(c.cmd(b"MAIL FROM:<>")[:3], b"501")
+        eq(c.cmd(b"MAIL FROM:<a@b.example> BODY=8BITMIME")[:3], b"501")
+        eq(c.mail(b"a\r\nFrom b\nFrom c\r\n..d\r\n"), [b"250 OK\r\n"] * 2)
+        with open(b.dir + "/c", "rb") as f:
+            head, _, mail = f.read().partition(b"\n")
+        eq((head[:17], mail), (b"From a@b.example ", b"a\n>From b\n>From c\n.d\n\n"))
+
+
+def run(name):
+    start = time.time()
+    try:
+        TESTS[name]()
+        return "OK    %s (%.1f s)" % (name, time.time() - start)
+    except Exception as e:
+        return "FAIL  %s: %s %s" % (name, type(e).__name__, e)
+
+
+if __name__ == "__main__":
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        results = []
+        for result in pool.map(run, ARGS[1:] or TESTS):
+            print(result, flush=True)
+            results.append(result)
+    os._exit(any(r.startswith("FAIL") for r in results))
