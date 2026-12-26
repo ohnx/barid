@@ -5,17 +5,22 @@ AddressSanitizer and UndefinedBehaviorSanitizer:
 
 | target      | what it exercises                                                   |
 |-------------|---------------------------------------------------------------------|
-| `fuzz_smtp` | a whole client session through `networker_process()` (line buffering, the SMTP state machine, address and DATA handling), then delivery through `serworker_process()` and the mbox writer |
-| `fuzz_spf`  | barid's SPF check (`src/spfcheck.c`, on libspf2) of an attacker-controlled MAIL FROM domain against attacker-controlled DNS records, the way the delivery workers make it |
+| `fuzz_smtp` | a whole client session, through the same steps that the worker threads run: `networker_step()` (epoll, line buffering, the SMTP state machine, address and DATA handling) and `serworker_step()` (delivery, the mbox writer, the reply) |
+| `fuzz_spf`  | barid's SPF check (`src/spfcheck.c`, on libspf2) of an attacker-controlled MAIL FROM address against attacker-controlled DNS packets, the way the delivery workers make it |
 
 `fuzz_smtp` inputs are raw session transcripts, like the old AFL seeds (now in
 `corpus/smtp/afl-*`). An input can start with `!` and a flags byte that picks
-the account/domain whitelists, STARTTLS, and how the input is split across
-`read()` calls; see the comment at the top of `fuzz_smtp.c`. Besides sanitizer
-reports, the harness fails when delivery would use an unsafe mailbox file name,
-mail reaches an account or domain outside the whitelists, an mbox message
-contains a forged `From ` line, or the worker thread would exit. Mailbox writes
-go to memory, never to disk.
+the account/domain whitelists, STARTTLS, failing mailbox writes, and how the
+input is split across `read()` calls; see the comment at the top of
+`fuzz_smtp.c`. Mailbox writes go to memory, and TLS is a stand-in that doesn't
+encrypt but holds on to whole records like mbed TLS does.
+
+Besides sanitizer reports, the harness fails when a session doesn't add up:
+every command must get exactly one reply; a mail must get a 250 if and only if
+it was delivered, as it was sent (apart from what the mbox format changes) and
+only to safe mailbox names on the whitelists; no mbox message may contain a forged `From ` line; no client
+may be left waiting with unread data; and the outcome must not depend on how
+the input was split up (each input runs twice, split differently).
 
 ## Building and running
 
@@ -39,14 +44,15 @@ The fuzz build shrinks barid's limits (`-DLARGEBUF=128 -DMAIL_MAX_TO_C=512
 with small inputs. Build with `make fuzz FUZZ_LIMITS=` to fuzz with the real
 limits (and pass a larger `-max_len`).
 
-`fuzz_spf` inputs are lines: the MAIL FROM domain, its SPF record, an
+`fuzz_spf` inputs are lines: the MAIL FROM address, its domain's SPF record, an
 explanation record, the client IP, and a record for names deep under
 `inc.fuzz.test` (so that chains of `include:` can end cleanly, as a sender's
-own DNS server can make them); see the comment at the top of `fuzz_spf.c`.
-Records come from an in-memory zone that, like real DNS, refuses names over
-253 characters. Besides sanitizer reports, the harness fails when one check
-sends more than `SPFCHECK_MAX_LOOKUPS` lookups to DNS: `corpus/spf/include-fanout`
-makes libspf2 on its own send 2186.
+own DNS server can make them). What follows them corrupts the DNS packets that
+the harness answers libspf2's lookups with; see the comment at the top of
+`fuzz_spf.c`. Besides sanitizer reports (for reading past the end of a packet
+too), the harness fails when a check makes more than `SPFCHECK_MAX_LOOKUPS`
+lookups (`corpus/spf/include-fanout` makes libspf2 on its own do 2186) or
+passes a sender that has no SPF record.
 
 `fuzz_spf` compiles libspf2 from `dist/libspf2` with the sanitizers, minus
 two known, harmless cases of undefined behaviour listed in `spf.ignorelist`

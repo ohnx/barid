@@ -5,63 +5,64 @@
  *
  *   EHLO x\r\nMAIL FROM:<a@b.c>\r\nRCPT TO:<alice@example.com>\r\nDATA\r\n...
  *
- * It is written into a socketpair and run through networker_process(), the
- * same function the epoll workers call, so line buffering and the SMTP state
- * machine run exactly as they do in the server. Mail handed off for delivery
- * goes through serworker_process(); mailbox writes are redirected to memory
- * (the binary is linked with --wrap=mail_serialize_mbox), so nothing is
- * written to disk.
+ * It goes through a socketpair and epoll to networker_step() and
+ * serworker_step(), which is what the worker threads run, so line buffering,
+ * the SMTP state machine, and passing clients between the workers all work as
+ * they do in the server. Mailbox writes go to memory, and TLS is replaced by a
+ * layer that doesn't encrypt but, like the real one, reads whole records from
+ * the socket and holds on to what wasn't asked for yet.
  *
  * An input may start with '!' and one flags byte:
  *   bit 0     restrict accounts to "alice bob postmaster" (default "*")
  *   bit 1     accept every domain, "*" (default "example.com example.net")
- *   bit 2     advertise STARTTLS (no TLS is set up, so it fails)
- *   bits 3-5  write the input in chunks of 1, 2, 3, 7, 64, 1000 or 4096
- *             bytes to vary read() boundaries (0: all at once)
+ *   bit 2     offer STARTTLS
+ *   bits 3-5  write the first 200 chunks of the input 1, 2, 3, 7, 64, 1000 or
+ *             4096 bytes at a time, to vary read() boundaries (0: all at once)
+ *   bit 6     mailbox writes fail
  *
  * Besides sanitizer reports, the harness aborts when:
- *   names  a mailbox file name used for delivery is not a plain safe name
- *   lists  mail is delivered to an account or domain outside the lists
- *   mbox   a delivered mbox message has a line starting with "From " other
- *          than its own separator line (a forged message)
- *   exit   networker_process() tells the worker thread to exit
- * FUZZ_NO_CHECKS=names,lists,mbox,exit (any subset) turns checks off.
+ *   - a mailbox file name used for delivery is not a plain safe name, or not
+ *     on the lists
+ *   - an mbox message has a line starting with "From " other than its own
+ *     separator line (a forged message)
+ *   - a command doesn't get exactly one reply
+ *   - a mail gets a 250 without having been delivered, is delivered without
+ *     getting a 250, isn't delivered exactly as it was sent, or is refused
+ *     without a reason
+ *   - the client is forgotten about: data left unread, or not dropped once it
+ *     hangs up
+ *   - any of the replies or deliveries depend on how the input was split up
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
+#include <netdb.h>
 #include <sys/epoll.h>
-#include <sys/ioctl.h>
 #include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
 
 #include "common.h"
 #include "networker.h"
 #include "serworker.h"
 #include "mail.h"
+#include "net.h"
 #include "smtp.h"
-
-/* normally defined in server.c, which has main() and is not linked here */
-sig_atomic_t running = 1;
-
-static char host[] = "fuzz.example";
-static char domains_list[] = "example.com example.net";
-static char domains_any[] = "*";
-static char accounts_list[] = "alice bob postmaster";
-static char accounts_any[] = "*";
 
 static struct barid_conf conf;
 static struct networker nw;
 static struct serworker sw;
-static int pipefd[2];
-static int peer = -1;
-static int check_names = 1, check_lists = 1, check_mbox = 1, check_exit = 1;
+
+/* the client's end of the connection, and whether barid closed it */
+static int peer, closed;
+/* everything that came out of a session: replies, and mbox messages (each
+ * after a NUL, "account\n" and followed by a NUL) */
+static FILE *out;
+static int fail_writes;
 
 /* stdout, because the fuzzer is usually run with stderr closed (barid logs) */
 #define FAIL(...) do { \
@@ -69,192 +70,255 @@ static int check_names = 1, check_lists = 1, check_mbox = 1, check_exit = 1;
         printf("\n"); fflush(stdout); abort(); \
     } while (0)
 
+/* ------------------------------------------------------------ stand-ins */
+
+/* TLS without the encryption. a record is larger than barid's line buffer */
+static struct { int fd; size_t off, len; unsigned char buf[300]; } tls;
+
+int __wrap_net_sssl(struct client *client) {
+    if (client->state == S_SSL_HS) { client->state = S_HELO; return 0; }
+    if (client->ssl || !(client->ssl = calloc(1, sizeof(*client->ssl)))) return -1;
+    client->state = S_SSL_HS;
+    tls.fd = client->cfd;
+    tls.off = tls.len = 0;
+    return 0;
+}
+
+int __wrap_mbedtls_ssl_read(mbedtls_ssl_context *ssl, unsigned char *buf, size_t len) {
+    ssize_t n;
+    (void)ssl;
+    if (tls.off == tls.len) {
+        n = read(tls.fd, tls.buf, sizeof(tls.buf));
+        if (n <= 0) return n ? MBEDTLS_ERR_SSL_WANT_READ : 0;
+        tls.off = 0;
+        tls.len = n;
+    }
+    if (len > tls.len - tls.off) len = tls.len - tls.off;
+    memcpy(buf, tls.buf + tls.off, len);
+    tls.off += len;
+    return len;
+}
+
+int __wrap_mbedtls_ssl_check_pending(const mbedtls_ssl_context *ssl) {
+    (void)ssl;
+    return tls.off < tls.len;
+}
+
+int __wrap_mbedtls_ssl_write(mbedtls_ssl_context *ssl, const unsigned char *buf, size_t len) {
+    (void)ssl;
+    return write(tls.fd, buf, len);
+}
+
+/* mailboxes in memory. no clock and no DNS, so that a session can be repeated */
+int __wrap_mail_serialize_mbox(struct mail *email, const char *account) {
+    int r;
+    if (fail_writes) return -1;
+    fprintf(out, "%c%s\n", 0, account);
+    r = mail_mbox_write(email, out);
+    fputc(0, out);
+    return r;
+}
+
+time_t __wrap_time(time_t *t) { if (t) *t = 0; return 0; }
+
+int __wrap_getnameinfo(const struct sockaddr *a, socklen_t al, char *h, socklen_t hl, char *s, socklen_t sl, int f) {
+    (void)a; (void)al; (void)h; (void)hl; (void)s; (void)sl; (void)f;
+    return EAI_NONAME;
+}
+
+/* ------------------------------------------------------------ the client */
+
+/* let the workers handle everything there is, and collect the replies */
+static void pump(void) {
+    char b[4096];
+    ssize_t n;
+    int more;
+
+    do {
+        more = networker_step(&nw, 0);
+        while ((n = read(peer, b, sizeof(b))) > 0) fwrite(b, 1, n, out);
+        if (n == 0) closed = 1;
+        more |= serworker_step(&sw);
+    } while (more);
+    if (!closed && tls.off < tls.len) FAIL("%zu bytes of a TLS record left unread", tls.len - tls.off);
+}
+
+/* run a session, and return everything that came out of it */
+static char *run(const char *data, size_t size, size_t chunk, size_t *len) {
+    struct epoll_event evt = {0};
+    struct client *c;
+    size_t off, n, i;
+    ssize_t w;
+    char *res;
+    int sv[2], left = 200;
+
+    if (!(out = open_memstream(&res, len))) abort();
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv) < 0) abort();
+    peer = sv[1];
+    closed = 0;
+    tls.off = tls.len = 0;
+
+    /* the same as server.c does */
+    if (!(c = calloc(1, sizeof(*c)))) abort();
+    c->cfd = sv[0];
+    c->state = S_BRANDNEW;
+    evt.events = EPOLLOUT | EPOLLONESHOT | EPOLLRDHUP;
+    evt.data.ptr = c;
+    if (epoll_ctl(nw.efd, EPOLL_CTL_ADD, c->cfd, &evt) < 0) abort();
+    pump();
+
+    for (off = 0; off < size && !closed; off += w) {
+        n = chunk && chunk < size - off && left-- > 0 ? chunk : size - off;
+        /* clients wait for the reply to STARTTLS (what they send before that
+         * is thrown away, so it would depend on the chunks) */
+        for (i = 1; i < n; i++)
+            if (off + i >= 10 && !strncasecmp(data + off + i - 10, "STARTTLS\r\n", 10)) n = i;
+        if ((w = write(peer, data + off, n)) <= 0) FAIL("can't send any more: %s", strerror(errno));
+        pump();
+    }
+
+    shutdown(peer, SHUT_WR);
+    pump();
+    if (!closed) FAIL("client not dropped after it hung up");
+    close(peer);
+    fclose(out);
+    return res;
+}
+
+/* ------------------------------------------------------------ the checks */
+
 static int is_alnum(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
 }
 
-/* the file names barid may create or append to */
-static int safe_name(const char *s) {
-    size_t i, n = strlen(s);
-    if (n == 0 || n > 64 || !is_alnum(s[0])) return 0;
+static void check_account(const char *s, size_t n) {
+    static const char *const list[] = {"alice", "bob", "postmaster"};
+    size_t i;
+
+    if (n == 0 || n > 64 || !is_alnum(*s)) FAIL("unsafe mailbox name \"%.*s\"", (int)n, s);
     for (i = 1; i < n; i++)
-        if (!is_alnum(s[i]) && s[i] != '.' && s[i] != '_' && s[i] != '-') return 0;
-    return 1;
+        if (!is_alnum(s[i]) && !strchr("._-", s[i])) FAIL("unsafe mailbox name \"%.*s\"", (int)n, s);
+    if (*conf.accounts == '*') return;
+    for (i = 0; i < 3; i++)
+        if (n == strlen(list[i]) && !memcmp(s, list[i], n)) return;
+    FAIL("mail delivered to \"%.*s\", not in \"%s\"", (int)n, s, conf.accounts);
 }
 
-/* exact match of s[0..len) against a space-separated list */
-static int in_list(const char *s, size_t len, const char *list, int icase) {
-    const char *p = list;
-    while (*p) {
-        size_t n = strcspn(p, " ");
-        if (n == len && (icase ? !strncasecmp(p, s, n) : !strncmp(p, s, n))) return 1;
-        p += n;
-        while (*p == ' ') p++;
+/* read the next reply from a session's output. mail delivered before it has to
+ * be exactly mbox (NULL: there must not be any). returns 0 at the end */
+static int next_reply(const char **p, const char *end, const char *mbox, size_t mboxlen, int *delivered) {
+    const char *nl;
+    int more, code;
+
+    *delivered = 0;
+    while (*p < end && !**p) {
+        nl = strchr(++(*p), '\n');
+        check_account(*p, nl - *p);
+        *p = nl + 1;
+        if (!mbox) FAIL("mail delivered out of the blue");
+        if (strncmp(*p, "From ", 5) || !(nl = strchr(*p, '\n'))) FAIL("no From line in the mbox message");
+        nl++;
+        if (strlen(nl) != mboxlen + 1 || memcmp(nl, mbox, mboxlen) || nl[mboxlen] != '\n')
+            FAIL("mail not delivered as it was sent");
+        if (!strncmp(nl, "From ", 5) || strstr(nl, "\nFrom ")) FAIL("forged From line in the mbox message");
+        *p = nl + strlen(nl) + 1;
+        ++*delivered;
     }
-    return 0;
+
+    do {
+        if (*p == end) return 0;
+        if (end - *p < 6 || !(nl = memmem(*p, end - *p, "\r\n", 2))) FAIL("incomplete reply");
+        code = atoi(*p);
+        more = (*p)[3] == '-';
+        *p = nl + 2;
+    } while (more);
+    if (code < 200 || code > 599) FAIL("bad reply code %d", code);
+    return code;
 }
 
-static void check_mbox_output(const char *buf, size_t len) {
-    const char *p = buf, *end = buf + len, *nl;
+/* go through a session as the client sees it: one reply for each command, and
+ * one for each mail, which was delivered (in full) if that is a 250 */
+static void check_session(const char *data, size_t size, const char *p, size_t len) {
+    const char *end = p + len, *eol, *line = data;
+    char *mbox = NULL;
+    size_t mboxlen = 0;
+    FILE *f = NULL;
+    int code, delivered, bol = 1, bad = 0;
 
-    if (len < 5 || memcmp(buf, "From ", 5))
-        FAIL("mbox message does not start with a From line");
-    nl = memchr(p, '\n', len);
-    if (!nl) FAIL("mbox From line is not terminated");
-    for (p = nl + 1; p < end; p = nl + 1) {
-        if (end - p >= 5 && !memcmp(p, "From ", 5))
-            FAIL("mbox message contains an unescaped \"From \" line (forged message)");
-        if (!(nl = memchr(p, '\n', end - p))) break;
+    if (next_reply(&p, end, NULL, 0, &delivered) != 220) FAIL("no greeting");
+    for (; (eol = memmem(line, data + size - line, "\r\n", 2)); line = eol + 2) {
+        if (f && !(eol - line == 1 && *line == '.')) {
+            /* a line of a mail: without its first '.', and with a '>' in front
+             * of each "From " (after a bare LF too) */
+            if (eol - line > LARGEBUF - 3 || memchr(line, 0, eol - line)) bad = 1;
+            for (line += *line == '.'; line <= eol; line++) {
+                if (bol && eol - line >= 5 && !memcmp(line, "From ", 5)) fputc('>', f);
+                fputc(line < eol ? *line : '\n', f);
+                bol = line == eol || *line == '\n';
+            }
+            continue;
+        }
+
+        if (f) fclose(f);
+        code = next_reply(&p, end, f ? mbox : NULL, mboxlen, &delivered);
+        if (f && (code == 250) != (delivered > 0)) FAIL("reply %d, but %d deliveries", code, delivered);
+        if (f && code != 250 && !bad && !fail_writes && mboxlen < MAIL_MAX_DATA_C / 2) FAIL("good mail refused with a %d", code);
+        if (f) free(mbox);
+        f = NULL;
+        if (!code || code == 221) break; /* barid hung up */
+
+        if (code == 354) {
+            if (!(f = open_memstream(&mbox, &mboxlen))) abort();
+            bol = 1;
+            bad = 0;
+        }
     }
-}
+    if (f) { fclose(f); free(mbox); }
 
-int __real_mail_serialize_mbox(struct mail *email, const char *account);
-int __wrap_mail_serialize_mbox(struct mail *email, const char *account) {
-    char *buf = NULL;
-    size_t len = 0;
-    FILE *fp;
-    int r;
-
-    if (check_names && !safe_name(account))
-        FAIL("unsafe mailbox file name \"%s\"", account);
-    if (check_lists && conf.accounts[0] != '*' &&
-        !in_list(account, strlen(account), conf.accounts, 0))
-        FAIL("delivered to account \"%s\", not in \"%s\"", account, conf.accounts);
-
-    fp = open_memstream(&buf, &len);
-    if (!fp) return -1;
-    r = mail_mbox_write(email, fp);
-    fclose(fp);
-    if (check_mbox && r == 0) check_mbox_output(buf, len);
-    free(buf);
-    return r;
-}
-
-/* recipients are stored as "local@domain\0local@domain\0..." */
-static void check_recipients(const struct mail *m) {
-    int i;
-    const char *addr, *at;
-
-    if (!check_lists || conf.domains[0] == '*') return;
-    for (i = 0; i < m->to_c; i += strlen(m->to_v + i) + 1) {
-        addr = m->to_v + i;
-        at = strrchr(addr, '@');
-        if (!at || !in_list(at + 1, strlen(at + 1), conf.domains, 1))
-            FAIL("accepted recipient \"%s\" outside domains \"%s\"", addr, conf.domains);
-    }
-}
-
-static void deliver_pending(void) {
-    struct mail *m;
-    struct sockaddr_in *sin;
-
-    while (read(pipefd[0], &m, sizeof(m)) == (ssize_t)sizeof(m)) {
-        check_recipients(m);
-        /* the socketpair's peer address is AF_UNIX; pretend it is TCP */
-        memset(&m->extra.origin_ip, 0, sizeof(m->extra.origin_ip));
-        sin = (struct sockaddr_in *)&m->extra.origin_ip;
-        sin->sin_family = AF_INET;
-        sin->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        serworker_process(&sw, m);
-    }
-}
-
-static void drain_replies(void) {
-    char b[4096];
-    while (read(peer, b, sizeof(b)) > 0) ;
-}
-
-static int readable(int fd) {
-    int n = 0;
-    if (ioctl(fd, FIONREAD, &n) < 0) return 0;
-    return n;
-}
-
-static enum nw_result step(struct client *c, uint32_t events) {
-    enum nw_result r = networker_process(&nw, c, events);
-    drain_replies();
-    deliver_pending();
-    if (r == NW_EXIT && check_exit) FAIL("networker_process() made the worker thread exit");
-    return r;
+    /* the start of a line that is too long gets its reply early */
+    if (!eol && !f && data + size - line >= LARGEBUF - 1) next_reply(&p, end, NULL, 0, &delivered);
+    if (p < end) FAIL("more replies than commands: %.*s", (int)(end - p), p);
 }
 
 int LLVMFuzzerInitialize(int *argc, char ***argv) {
-    const char *off = getenv("FUZZ_NO_CHECKS");
+    int pfd[2];
     (void)argc; (void)argv;
 
-    if (off) {
-        if (strstr(off, "names")) check_names = 0;
-        if (strstr(off, "lists")) check_lists = 0;
-        if (strstr(off, "mbox")) check_mbox = 0;
-        if (strstr(off, "exit")) check_exit = 0;
-    }
-
-    conf.host = host;
-    conf.domains = domains_list;
-    conf.accounts = accounts_any;
-    conf.network = conf.delivery = 1;
-    conf.delivery_mode = DELIVER_MBOX;
-    if (smtp_gendynamic(&conf)) abort();
-
-    if (pipe2(pipefd, O_NONBLOCK | O_CLOEXEC) < 0) abort();
-    nw.efd = -1;
-    nw.pfd = pipefd[1];
-    nw.sconf = &conf;
-    sw.pfd = pipefd[0];
-    sw.sconf = &conf;
+    signal(SIGPIPE, SIG_IGN);
+    conf.host = "fuzz.example";
+    if (smtp_gendynamic(&conf) || pipe2(pfd, O_NONBLOCK | O_CLOEXEC) < 0) abort();
+    if ((nw.efd = epoll_create1(EPOLL_CLOEXEC)) < 0) abort();
+    nw.pfd = pfd[1];
+    sw.pfd = pfd[0];
+    sw.efd = nw.efd;
+    nw.sconf = sw.sconf = &conf;
     return 0;
 }
 
-int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+int LLVMFuzzerTestOneInput(const uint8_t *in, size_t size) {
     static const size_t chunks[8] = {0, 1, 2, 3, 7, 64, 1000, 4096};
-    struct client *c;
-    enum nw_result r;
-    uint8_t flags = 0;
-    size_t off = 0, n, chunk;
-    ssize_t w;
-    int sv[2];
+    const char *data = (const char *)in;
+    char *a, *b;
+    size_t alen, blen;
+    int flags = 0;
 
-    if (size >= 2 && data[0] == '!') {
+    if (size >= 2 && *data == '!') {
         flags = data[1];
         data += 2;
         size -= 2;
     }
-    conf.accounts = (flags & 1) ? accounts_list : accounts_any;
-    conf.domains = (flags & 2) ? domains_any : domains_list;
-    conf.ssl_enabled = (flags & 4) ? 1 : 0;
-    chunk = chunks[(flags >> 3) & 7];
+    conf.accounts = flags & 1 ? "alice bob postmaster" : "*";
+    conf.domains = flags & 2 ? "*" : "example.com example.net";
+    conf.ssl_enabled = !!(flags & 4);
+    fail_writes = !!(flags & 64);
     mail_set_allowed(&conf);
 
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv) < 0) abort();
-    peer = sv[1];
+    a = run(data, size, chunks[(flags >> 3) & 7], &alen);
+    check_session(data, size, a, alen);
 
-    c = calloc(1, sizeof(*c));
-    if (!c) abort();
-    c->cfd = sv[0];
-    c->state = S_BRANDNEW;
-
-    /* the greeting is sent once the socket is writable */
-    r = step(c, EPOLLOUT);
-
-    while (r == NW_KEEP && off < size) {
-        n = chunk && chunk < size - off ? chunk : size - off;
-        w = write(peer, data + off, n);
-        if (w < 0 && errno != EAGAIN) break;
-        if (w > 0) off += w;
-        if (!readable(sv[0])) break;
-        while (r == NW_KEEP && readable(sv[0]) > 0)
-            r = step(c, EPOLLIN);
-    }
-
-    /* client hangs up */
-    if (r == NW_KEEP) {
-        shutdown(peer, SHUT_WR);
-        step(c, EPOLLIN | EPOLLRDHUP);
-    }
-
-    networker_drop(c); /* closes sv[0] */
-    close(peer);
-    peer = -1;
-    deliver_pending();
+    b = run(data, size, flags & 56 ? 0 : 5, &blen);
+    if (alen != blen || memcmp(a, b, alen)) FAIL("the result depends on how the input is split up");
+    free(a);
+    free(b);
     return 0;
 }
