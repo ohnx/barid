@@ -8,7 +8,7 @@ HARDEN?=-O2 -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2
 HARDEN_LD?=-Wl,-z,relro -Wl,-z,now
 
 OBJ=objs/server.o objs/logger.o objs/networker.o objs/serworker.o objs/net.o
-OBJ+=objs/smtp.o objs/mail.o objs/mail_serialize.o objs/spfcheck.o
+OBJ+=objs/smtp.o objs/mail.o objs/mail_serialize.o objs/spfcheck.o objs/forward.o
 OUTPUT=barid
 
 default: $(OUTPUT)

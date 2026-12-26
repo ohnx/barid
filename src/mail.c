@@ -4,8 +4,10 @@
 #include <stdlib.h>
 /* memcpy(), etc. */
 #include <string.h>
-/* strncasecmp() */
+/* strncasecmp(), strcasecmp() */
 #include <strings.h>
+/* close() */
+#include <unistd.h>
 /* time(), etc. */
 #include <time.h>
 
@@ -16,10 +18,14 @@
 
 char *allowed_hosts;
 char *allowed_accounts;
+/* mails are passed on to another server, which has its own ideas of what a valid
+ * address is */
+static int forwarding;
 
 void mail_set_allowed(struct barid_conf *conf) {
     allowed_hosts = conf->domains;
     allowed_accounts = conf->accounts;
+    forwarding = conf->delivery_mode == DELIVER_FORWARD;
 }
 
 struct mail *mail_new(void) {
@@ -44,6 +50,8 @@ struct mail *mail_new(void) {
         return NULL;
     }
 
+    email->fwd = FWD_NONE;
+
     return email;
 }
 
@@ -58,7 +66,20 @@ int mail_reset(struct mail *email) {
     email->to_n = 0;
     /* clear data */
     email->data_c = 0;
+    /* the server that it was forwarded to forgets a mail that isn't complete */
+    if (email->fwd >= 0) close(email->fwd);
+    email->fwd = FWD_NONE;
     return 0;
+}
+
+/*
+ * can we send "<addr>" to another server, and be sure that it takes that for the
+ * same address? not if there is a '>' in it: in "<a@b> c@d>", everything after
+ * a@b looks like a parameter. nor with a second '@': "<@a:b@c>" also means b@c
+ */
+static int mail_isplain(const char *addr, size_t len) {
+    return !memchr(addr, '<', len) && !memchr(addr, '>', len) &&
+           memchr(addr, '@', len) == memrchr(addr, '@', len);
 }
 
 int mail_setattr(struct mail *email, enum mail_attr attr, const char *data) {
@@ -90,6 +111,12 @@ int mail_setattr(struct mail *email, enum mail_attr attr, const char *data) {
         /* no error */
         return MAIL_ERROR_NONE;
     case FROM:
+        /* the parameter that 8BITMIME adds */
+        if (forwarding && data && (at = strrchr(data, '>'))) {
+            email->eightbit = !strcasecmp(at + 1, " BODY=8BITMIME");
+            if (email->eightbit || !strcasecmp(at + 1, " BODY=7BIT")) data_len = at + 1 - data;
+        }
+
         /* ensure brackets around email (if not, return error) */
         if (!data || data_len < 2 || !(*data == '<' && data[data_len-1] == '>')) return MAIL_ERROR_PARSE;
 
@@ -101,10 +128,13 @@ int mail_setattr(struct mail *email, enum mail_attr attr, const char *data) {
              * into the mbox "From " line and the logs */
             if ((unsigned char)data[i] < 0x20 || data[i] == 0x7f) return MAIL_ERROR_INVALIDEMAIL;
         }
-        if (t < 1) return MAIL_ERROR_PARSE;
+        /* (<> is the null sender, of bounces) */
+        if (t < 1 && !(forwarding && data_len == 2)) return MAIL_ERROR_PARSE;
 
         /* and a domain after the last one, for SPF */
         if (at == data + data_len - 2) return MAIL_ERROR_PARSE;
+
+        if (forwarding && !mail_isplain(data + 1, data_len - 2)) return MAIL_ERROR_PARSE;
 
         /* for a FROM email, that's all the checking we will do. */
         free(email->from_v);
@@ -223,6 +253,12 @@ int mail_addattr(struct mail *email, enum mail_attr attr, const char *data) {
         return MAIL_ERROR_USRNOTLOCAL;
     }
 
+    /* another server decides about the local part, if there is one */
+    if (forwarding) {
+        if (!mail_isplain(addr, len)) return MAIL_ERROR_PARSE;
+        goto store;
+    }
+
     /* the local part must map to a mailbox we can safely deliver to */
     if (mail_mailbox_n(addr, at - addr, mailbox, sizeof(mailbox)))
         return MAIL_ERROR_USRNOTLOCAL;
@@ -238,6 +274,8 @@ int mail_addattr(struct mail *email, enum mail_attr attr, const char *data) {
         if (!mail_mailbox(email->to_v + i, other, sizeof(other)) && !strcmp(mailbox, other))
             return MAIL_ERROR_NONE;
     }
+
+store:
     if (email->to_n >= MAIL_MAX_RCPT) return MAIL_ERROR_RCPTMAX;
 
     /* check there's enough room for this address */
@@ -301,8 +339,8 @@ int mail_appenddata(struct mail *email, const char *data, int data_len) {
 
 
 void mail_destroy(struct mail *email) {
+    mail_reset(email);
     free(email->froms_v);
-    free(email->from_v);
     free(email->to_v);
     free(email->data_v);
     free(email);

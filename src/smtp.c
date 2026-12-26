@@ -10,12 +10,13 @@
 typedef unsigned char *ucp;
 static char *greeting_220;
 size_t greeting_220_len;
-static char *greeting_8250;
-size_t greeting_8250_len;
+static char greeting_8250[80];
 /* EHLO reply once TLS is up: no STARTTLS */
-static char greeting_8250_tls[] = "250-barid mail server\r\n250 RSET\r\n";
+static char greeting_8250_tls[80];
 
 int smtp_gendynamic(struct barid_conf *sconf) {
+    const char *eightbit = sconf->delivery_mode == DELIVER_FORWARD ? "250-8BITMIME\r\n" : "";
+
     /* first, 220 */
     /* 7 chars in `220  \r\n` [sizeof(MAILVER) has null already] */
     greeting_220_len = 7 + strlen(sconf->host) + sizeof(MAILVER);
@@ -33,13 +34,9 @@ int smtp_gendynamic(struct barid_conf *sconf) {
     greeting_220_len--;
 
     /* now, 8250 (EHLO) */
-    if (sconf->ssl_enabled) {
-        greeting_8250 = "250-barid mail server\r\n250-STARTTLS\r\n250 RSET\r\n";
-        greeting_8250_len = 47;
-    } else {
-        greeting_8250 = "250-barid mail server\r\n250 RSET\r\n";
-        greeting_8250_len = 33;
-    }
+    sprintf(greeting_8250, "250-barid mail server\r\n%s%s250 RSET\r\n", eightbit,
+            sconf->ssl_enabled ? "250-STARTTLS\r\n" : "");
+    sprintf(greeting_8250_tls, "250-barid mail server\r\n%s250 RSET\r\n", eightbit);
 
     return 0;
 }
@@ -56,8 +53,8 @@ int smtp_handlecode(struct client *client, int code) {
     case 250: return net_tx(client, (ucp)"250 OK\r\n", 8) > 0 ? 0 : 1; /* close on error */
     case 8250: /* returned by EHLO 250 OK */
         if (client->ssl)
-            return net_tx(client, (ucp)greeting_8250_tls, sizeof(greeting_8250_tls) - 1) > 0 ? 0 : 1;
-        return net_tx(client, (ucp)greeting_8250, greeting_8250_len) > 0 ? 0 : 1;
+            return net_tx(client, (ucp)greeting_8250_tls, strlen(greeting_8250_tls)) > 0 ? 0 : 1;
+        return net_tx(client, (ucp)greeting_8250, strlen(greeting_8250)) > 0 ? 0 : 1;
     /* 300-family */
     case 354: return net_tx(client, (ucp)"354 SEND DATA PLZ!\r\n", 20) > 0 ? 0 : 1;
     /* 400-family server-caused error */

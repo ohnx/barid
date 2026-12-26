@@ -5,8 +5,8 @@
 #include <sys/epoll.h>
 /* strlen() */
 #include <string.h>
-/* inet_ntop() */
-#include <arpa/inet.h>
+/* INET6_ADDRSTRLEN */
+#include <netinet/in.h>
 /* getnameinfo() */
 #include <netdb.h>
 
@@ -20,14 +20,18 @@
 #include "logger.h"
 /* mail_serialize_mbox(), etc. */
 #include "mail.h"
+/* forward_rcpt(), forward_mail() */
+#include "forward.h"
+/* net_tx(), net_ntop() */
+#include "net.h"
 /* smtp_handlecode() */
 #include "smtp.h"
 /* spfcheck_mailfrom() */
 #include "spfcheck.h"
 
 /* check, log and deliver the mail a client has sent. returns the reply for the
- * client, which will try again later if that is a 451 */
-static int serworker_process(struct serworker *self, struct client *client) {
+ * client, which will try again later if that is a 451 (or 0 if it is in reply) */
+static int serworker_process(struct serworker *self, struct client *client, char *reply) {
     struct mail *mail = client->mail;
     const char *tls = client->ssl ? "(secured using TLS)" : "(not secure)";
     const char *why;
@@ -35,18 +39,23 @@ static int serworker_process(struct serworker *self, struct client *client) {
     int i, r, code = 250;
 
     /* ip info */
-    if (IN6_IS_ADDR_V4MAPPED(&client->peer.sin6_addr))
-        inet_ntop(AF_INET, &client->peer.sin6_addr.s6_addr[12], ip, sizeof(ip));
-    else
-        inet_ntop(AF_INET6, &client->peer.sin6_addr, ip, sizeof(ip));
+    net_ntop(&client->peer.sin6_addr, ip);
     if (getnameinfo((struct sockaddr *)&client->peer, sizeof(client->peer), hst, sizeof(hst), NULL, 0, NI_NAMEREQD))
         strcpy(hst, ip);
 
-    /* check SPF */
-    if (self->spf && (r = spfcheck_mailfrom(self->spf, &client->peer.sin6_addr, mail->from_v, &why))) {
+    /* check SPF (for the null sender, with the name from its EHLO) */
+    if (self->spf && (r = spfcheck_mailfrom(self->spf, &client->peer.sin6_addr,
+                                            *mail->from_v ? mail->from_v : mail->froms_v, &why))) {
         /* SPF verification failed, so skip delivering the mail */
         logger_log(INFO, "REJECTED mail from %s (%s) %s to %s due to %s", hst, ip, tls, mail->to_v, why);
         return r > 0 ? 8550 : 451;
+    }
+
+    if (self->sconf->delivery_mode == DELIVER_FORWARD) {
+        forward_mail(self->sconf, client, reply);
+        logger_log(INFO, "FORWARDED mail from %s (%s) %s to %s: %.*s", hst, ip, tls, mail->to_v,
+                   (int)strcspn(reply, "\r\n"), reply);
+        return 0;
     }
 
     /* Display log */
@@ -67,17 +76,25 @@ static int serworker_process(struct serworker *self, struct client *client) {
 
 int serworker_step(struct serworker *self) {
     struct client *client;
-    int code;
+    char reply[LARGEBUF] = "";
+    int code = 0;
 
     /* read in the pointer to the client */
     if (read(self->pfd, &client, sizeof(client)) != (ssize_t)sizeof(client)) return 0;
 
-    code = serworker_process(self, client);
-    mail_reset(client->mail);
+    if (client->state != S_MAIL) {
+        /* there is no mail yet, only another recipient to forward */
+        forward_rcpt(self->sconf, client, reply);
+    } else {
+        code = serworker_process(self, client, reply);
+        mail_reset(client->mail);
+    }
 
     /* reply, and let the network workers carry on with this client */
-    if (smtp_handlecode(client, code)) networker_drop(client);
-    else networker_rearm(self->efd, client, EPOLLOUT);
+    if (code ? smtp_handlecode(client, code) : net_tx(client, (unsigned char *)reply, strlen(reply)) <= 0)
+        networker_drop(client);
+    else
+        networker_rearm(self->efd, client, EPOLLOUT);
 
     return 1;
 }

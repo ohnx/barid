@@ -3,6 +3,8 @@
 #include <stdlib.h>
 /* write(), read() */
 #include <unistd.h>
+/* inet_ntop() */
+#include <arpa/inet.h>
 /* all the stuff for mbed TLS */
 #include "mbedtls/net_sockets.h"
 #include "mbedtls/ssl.h"
@@ -26,6 +28,13 @@ static mbedtls_ssl_config ssl_conf;
 static mbedtls_x509_crt srvcert;
 static mbedtls_pk_context pkey;
 static char ssl_init = 0;
+
+/* write an address (or the IPv4 address mapped into it) as text in out, which
+ * holds INET6_ADDRSTRLEN bytes */
+void net_ntop(const struct in6_addr *addr, char *out) {
+    if (IN6_IS_ADDR_V4MAPPED(addr)) inet_ntop(AF_INET, &addr->s6_addr[12], out, INET6_ADDRSTRLEN);
+    else inet_ntop(AF_INET6, addr, out, INET6_ADDRSTRLEN);
+}
 
 /* called in a thread context */
 int net_rx(struct client *client) {

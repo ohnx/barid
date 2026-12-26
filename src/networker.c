@@ -151,13 +151,15 @@ void networker_rearm(int efd, struct client *client, uint32_t events) {
 /* what to do with a client after networker_process() */
 enum nw_result {
     NW_KEEP,    /* wait for more from the client */
-    NW_DELIVER, /* pass the client, and its mail, to a delivery worker */
+    NW_DELIVER, /* pass the client to a delivery worker, for its mail, or (when
+                 * mails are forwarded) its latest recipient */
     NW_CLOSE    /* drop the client */
 };
 
 /* handle one epoll event for a client */
 static enum nw_result networker_process(struct networker *self, struct client *client, uint32_t events) {
     int rcn, ll, i, lc;
+    int forward = self->sconf->delivery_mode == DELIVER_FORWARD;
     unsigned char *lns, *lptr;
     enum known_verbs lverb;
 
@@ -253,19 +255,18 @@ next_line:
                 goto line_handle_code;
             }
 
-            /* a delivery worker takes over, and replies once the mail is
-             * delivered. keep what else the client has sent for after that */
-            lns = lptr + 2;
-            client->bio -= lns - client->buf;
-            memmove(client->buf, lns, client->bio);
-            return NW_DELIVER;
+            goto deliver;
         }
 
         /* this mail has already failed; just wait for the end */
         if (client->data_err) goto next_line;
 
-        /* NUL bytes have no place in a mail (and would truncate the line) */
-        if (memchr(lns, '\0', ll)) {
+        /* NUL bytes have no place in a mail. neither do a CR or LF on their
+         * own: servers don't agree on whether those end a line, so the next one
+         * could see the end of this mail, and more commands, in the middle of
+         * it (SMTP smuggling). mailboxes don't have that problem */
+        if (memchr(lns, '\0', ll) ||
+            (forward && (memchr(lns, '\r', ll) || memchr(lns, '\n', ll)))) {
             client->data_err = 554;
             goto next_line;
         }
@@ -438,6 +439,8 @@ next_line:
         case MAIL_ERROR_RCPTMAX: lc = 452; break;
         case MAIL_ERROR_USRNOTLOCAL: lc = 550; break;
         case MAIL_ERROR_NONE:
+            /* the other server has to agree */
+            if (forward) goto deliver;
             lc = 250;
             /* update state */
             client->state = S_DATA; break;
@@ -465,6 +468,14 @@ line_handle_code:
     else
         /* no problemo, go to next line */
         goto next_line;
+
+deliver:
+    /* a delivery worker takes over, and replies once it is done. keep what else
+     * the client has sent for after that */
+    lns = lptr + 2;
+    client->bio -= lns - client->buf;
+    memmove(client->buf, lns, client->bio);
+    return NW_DELIVER;
 
 parsing_done:
     if (lns == client->buf) {
@@ -529,7 +540,7 @@ int networker_step(struct networker *self, int timeout) {
     case NW_DELIVER:
         networker_touch(client, 1);
         if (write(self->pfd, &client, sizeof(client)) == (ssize_t)sizeof(client)) break;
-        logger_log(WARN, "Failed to queue mail for delivery!");
+        logger_log(WARN, "Failed to pass client %d to a delivery worker!", client->cfd);
         /* fall through */
     case NW_CLOSE:
         networker_drop(client);

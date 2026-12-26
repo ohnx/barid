@@ -147,11 +147,18 @@ static int server_conf(void *c, const char *s, const char *k, const char *v) {
                 /* not implemented yet: every mail would be thrown away */
                 logger_log(ERR, "Delivery mode maildir is not implemented yet, use mbox");
                 conf_fatal = 1;
+            } else if (!strcmp(v, "forward")) {
+                sconf->delivery_mode = DELIVER_FORWARD;
             } else {
-                logger_log(WARN, "Invalid option for mode in delivery, using default mbox");
-                sconf->delivery_mode = DELIVER_MBOX;
+                /* a misspelt "forward" must not store any mail here */
+                logger_log(ERR, "Unknown delivery mode %s", v);
+                conf_fatal = 1;
             }
         } else goto unknown;
+    } else if (!strcmp(s, "forward")) {
+        if (!strcmp(k, "host") && !sconf->forward_host) sconf->forward_host = strdup(v);
+        else if (!strcmp(k, "port") && !sconf->forward_port) sconf->forward_port = atoi(v);
+        else goto unknown;
     } else goto unknown;
 
     return 1;
@@ -241,6 +248,15 @@ int main(int argc, char **argv) {
     } else if (i > 0) {
         logger_log(ERR, "Syntax error on line %d of the configuration file", i);
         conf_fatal = 1;
+    }
+    if (config->delivery_mode == DELIVER_FORWARD) {
+        if (!config->forward_host || !*config->forward_host ||
+            config->forward_port < 1 || config->forward_port > 65535) {
+            logger_log(ERR, "Delivery mode forward needs a valid host and port in [forward]");
+            conf_fatal = 1;
+        }
+        if (config->accounts && strcmp(config->accounts, "*"))
+            logger_log(WARN, "The other server decides which accounts exist, ignoring the setting accounts");
     }
     if (conf_fatal) {
         logger_log(ERR, "Not starting because of configuration errors");

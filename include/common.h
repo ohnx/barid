@@ -37,7 +37,8 @@
 /* delivery mode */
 enum delivery_mode {
     DELIVER_MBOX = 0,
-    DELIVER_MAILDIR
+    DELIVER_MAILDIR,
+    DELIVER_FORWARD
 };
 
 /* server configuration*/
@@ -65,6 +66,10 @@ struct barid_conf {
     /* delivery */
     char spf_enabled;
     enum delivery_mode delivery_mode;
+
+    /* the server to pass mails on to (for DELIVER_FORWARD) */
+    char *forward_host;
+    int forward_port;
 };
 
 #define BC_FLG_SSL_ENABLED 0x1
@@ -130,6 +135,10 @@ struct mail_internal_info {
     int data_total_len;
 };
 
+/* instead of the connection to the server that a mail is forwarded to */
+#define FWD_NONE                (-1) /* there isn't one yet */
+#define FWD_FAILED              (-2) /* it failed */
+
 /* mail info that networker fills out and that serworker serializes */
 struct mail {
     /* the server that this mail is from */
@@ -138,6 +147,8 @@ struct mail {
     /* the email address that this mail is from */
     int from_c;
     char *from_v;
+    /* the client said that there is 8-bit data in it (BODY=8BITMIME) */
+    char eightbit;
     /* email addresses this email is to */
     int to_c; /* total length of email address string */
     char *to_v; /* null-separated array of to email addresses */
@@ -146,6 +157,8 @@ struct mail {
      * '.' that SMTP adds to those that start with one */
     int data_c;
     char *data_v;
+    /* connection to the server that it is forwarded to */
+    int fwd;
     /* extra information (a null `extra` indicates this email is READONLY) */
     struct mail_internal_info extra;
 };
