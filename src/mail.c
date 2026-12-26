@@ -214,17 +214,18 @@ int mail_addattr(struct mail *email, enum mail_attr attr, const char *data) {
         /* check there's enough room for this address */
         while (((email->extra).to_total_len) < (email->to_c + data_len)) {
             void *x;
-            /* reallocate memory */
-            (email->extra).to_total_len *= 2;
+            int new_len = (email->extra).to_total_len * 2;
 
             /* ensure max bounds for memory allocation */
-            if (((email->extra).to_total_len) > MAIL_MAX_TO_C)
+            if (new_len > MAIL_MAX_TO_C)
                 return MAIL_ERROR_RCPTMAX;
 
-            /* reallocation + error checking */
-            x = realloc(email->to_v, (email->extra).to_total_len);
+            /* reallocation + error checking; only record the new size once
+             * the buffer really is that big */
+            x = realloc(email->to_v, new_len);
             if (!x) return MAIL_ERROR_OOM;
             email->to_v = (char *)x;
+            (email->extra).to_total_len = new_len;
         }
 
         /* copy the data, omitting the start '<' and end '\0' */
