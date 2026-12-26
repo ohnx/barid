@@ -59,7 +59,7 @@ int net_sssl(struct client *client) {
     mbedtls_ssl_init(client->ssl);
 
     /* get context ready */
-    mbedtls_ssl_setup(client->ssl, &ssl_conf);
+    if (mbedtls_ssl_setup(client->ssl, &ssl_conf)) return -3;
     mbedtls_ssl_set_bio(client->ssl, &(client->cfd), mbedtls_net_send, mbedtls_net_recv, NULL);
 
     /* set the correct state */
@@ -90,21 +90,23 @@ hs_step:
 
 /* called in a thread context */
 int net_close(struct client *client) {
-    if (!(client->ssl))
-        return close(client->cfd);
+    if (client->ssl) {
+        /* send close notify if required */
+        if (client->ret > 0
+            || client->ret == MBEDTLS_ERR_NET_CONN_RESET
+            || client->ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
+            mbedtls_ssl_close_notify(client->ssl);
 
-    /* send close notify if required */
-    if (client->ret > 0
-        || client->ret == MBEDTLS_ERR_NET_CONN_RESET
-        || client->ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
-        mbedtls_ssl_close_notify(client->ssl);
+        /* free context data and stuff */
+        mbedtls_ssl_free(client->ssl);
 
-    /* free context data and stuff */
-    mbedtls_ssl_free(client->ssl);
+        /* free the ssl context itself */
+        free(client->ssl);
+        client->ssl = NULL;
+    }
 
-    /* free the ssl context itself */
-    free(client->ssl);
-    return 0;
+    /* and the socket, TLS or not (it used to leak with TLS) */
+    return close(client->cfd);
 }
 
 int net_init_ssl(const char *ssl_cert, const char *ssl_key) {
@@ -151,6 +153,9 @@ int net_init_ssl(const char *ssl_cert, const char *ssl_key) {
 
     /* set up rng to use the entropy source ctr_drbg */
     mbedtls_ssl_conf_rng(&ssl_conf, mbedtls_ctr_drbg_random, &ctr_drbg);
+
+    /* TLS 1.0 and 1.1 are deprecated (RFC 8996) */
+    mbedtls_ssl_conf_min_version(&ssl_conf, MBEDTLS_SSL_MAJOR_VERSION_3, MBEDTLS_SSL_MINOR_VERSION_3);
 
     /* configure own certificate */
     r = mbedtls_ssl_conf_own_cert(&ssl_conf, &srvcert, &pkey);

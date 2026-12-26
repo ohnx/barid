@@ -12,6 +12,8 @@ static char *greeting_220;
 size_t greeting_220_len;
 static char *greeting_8250;
 size_t greeting_8250_len;
+/* EHLO reply once TLS is up: no STARTTLS */
+static char greeting_8250_tls[] = "250-barid mail server\r\n250 RSET\r\n";
 
 int smtp_gendynamic(struct barid_conf *sconf) {
     /* first, 220 */
@@ -52,11 +54,13 @@ int smtp_handlecode(struct client *client, int code) {
     /* 200-family */
     case 220: return net_tx(client, (ucp)greeting_220, greeting_220_len) > 0 ? 0 : 1;
     case 8220: /* STARTTLS is going to happen */
-        net_tx(client, (ucp)"220 LET'S STARTTLS\r\n", 20);
+        if (net_tx(client, (ucp)"220 LET'S STARTTLS\r\n", 20) <= 0) return 1;
         return net_sssl(client);
     case 221: return net_tx(client, (ucp)"221 BYE\r\n", 9) + 2; /* always close */
     case 250: return net_tx(client, (ucp)"250 OK\r\n", 8) > 0 ? 0 : 1; /* close on error */
     case 8250: /* returned by EHLO 250 OK */
+        if (client->ssl)
+            return net_tx(client, (ucp)greeting_8250_tls, sizeof(greeting_8250_tls) - 1) > 0 ? 0 : 1;
         return net_tx(client, (ucp)greeting_8250, greeting_8250_len) > 0 ? 0 : 1;
     /* 300-family */
     case 354: return net_tx(client, (ucp)"354 SEND DATA PLZ!\r\n", 20) > 0 ? 0 : 1;

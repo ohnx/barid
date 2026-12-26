@@ -237,13 +237,10 @@ next_line:
     case V_UNKN: lc = 502; break; /* 502 command unknown */
     case V_QUIT: lc = 221; break;
     case V_RSET:
-        /* reset the mail */
-        if (client->mail) {
-            mail_reset(client->mail);
-            client->state = S_MAIL;
-        } else {
-            client->state = S_HELO;
-        }
+        /* reset the mail (but a client that hasn't said EHLO yet, or
+         * again since STARTTLS, still has to) */
+        if (client->mail) mail_reset(client->mail);
+        if (client->state != S_HELO) client->state = S_MAIL;
 
         lc = 250;
         break;
@@ -282,9 +279,20 @@ next_line:
     case V_STLS:
         /* TODO: check memory leak if we overwrite server after STARTTLS - should be covered in mail, right? */
         if (!(self->sconf->ssl_enabled)) { lc = 502; break; } /* 502 command unknown */
-        if (client->state != S_MAIL) { lc = 503; break; } /* 503 wrong sequence */
-        lc = 8220; /* 8220 is a custom code for starting TLS handshake */
-        break;
+        if (client->ssl || client->state != S_MAIL) { lc = 503; break; } /* 503 wrong sequence */
+        if (ll != 8) { lc = 501; break; } /* STARTTLS takes no arguments */
+
+        /*
+         * anything the client sent after STARTTLS was sent before TLS
+         * started, so it may come from a man in the middle: throw it away
+         * rather than run it as if it had come over TLS (CVE-2011-0411).
+         * and forget the EHLO, which the client has to send again.
+         */
+        client->bio = 0;
+        client->skip_line = 0;
+        if (client->mail) mail_reset(client->mail);
+        if (smtp_handlecode(client, 8220)) goto client_cleanup;
+        goto next_evt;
     case V_MAIL:
         if (client->state != S_MAIL) { lc = 503; break; } /* 503 wrong sequence */
 
