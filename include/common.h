@@ -3,8 +3,6 @@
 
 /* FILE */
 #include <stdio.h>
-/* sig_atomic_t */
-#include <signal.h>
 /* time_t */
 #include <time.h>
 /* struct sockaddr_in6 */
@@ -18,17 +16,6 @@
  * 512 recipients @ 256 bytes per email = 131072 B (128 KiB) */
 #ifndef MAIL_MAX_TO_C
 #define MAIL_MAX_TO_C           131072
-#endif
-
-/* most mails waiting for the delivery workers at once, and the memory they
- * may hold; past either, new mail gets a 452 (try again later). this also
- * keeps the pipe to the workers from filling up, which would block the
- * network workers */
-#ifndef MAIL_MAX_QUEUED
-#define MAIL_MAX_QUEUED         1024
-#endif
-#ifndef MAIL_MAX_QUEUED_BYTES
-#define MAIL_MAX_QUEUED_BYTES   ((size_t)16 * MAIL_MAX_DATA_C)
 #endif
 
 /* max number of distinct mailboxes a mail can be delivered to (RFC 5321
@@ -107,8 +94,10 @@ struct client {
     struct client *prev, *next;
     char tracked;
     time_t last_active;
-    /* the client's address */
-    struct sockaddr_storage peer;
+    /* a delivery worker has it, so it is never idle */
+    char busy;
+    /* the client's address (IPv4 addresses are mapped into IPv6) */
+    struct sockaddr_in6 peer;
 
     /* client file descriptor */
     int cfd;
@@ -139,8 +128,6 @@ struct client {
 struct mail_internal_info {
     int to_total_len;
     int data_total_len;
-    unsigned char using_ssl;
-    struct sockaddr_storage origin_ip;
 };
 
 /* mail info that networker fills out and that serworker serializes */
@@ -164,8 +151,5 @@ struct mail {
 
 /* version string */
 #define MAILVER "barid v1.2.4f"
-
-/* running flag */
-extern sig_atomic_t running;
 
 #endif /* __COMMON_H_INC */

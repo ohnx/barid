@@ -44,10 +44,6 @@ int smtp_gendynamic(struct barid_conf *sconf) {
     return 0;
 }
 
-void smtp_freedynamic(void) {
-    free(greeting_220);
-}
-
 int smtp_handlecode(struct client *client, int code) {
     /* the ternary here is to detect if send() had any errors */
     switch (code) {
@@ -69,8 +65,6 @@ int smtp_handlecode(struct client *client, int code) {
     case 450: return net_tx(client, (ucp)"450 BAD MAILBOX :(\r\n", 20) > 0 ? 0 : 1;
     case 451: return net_tx(client, (ucp)"451 INTERNAL ERROR\r\n", 20) > 0 ? 0 : 1;
     case 452: return net_tx(client, (ucp)"452 TOO MANY RCPTS\r\n", 20) > 0 ? 0 : 1;
-    case 8452: /* the delivery queue is full */
-        return net_tx(client, (ucp)"452 QUEUE IS FULL!\r\n", 20) > 0 ? 0 : 1;
     /* 500-family client-caused error */
     case 500: return net_tx(client, (ucp)"500 LINE TOO LONG!\r\n", 20) > 0 ? 0 : 1;
     case 501: return net_tx(client, (ucp)"501 ARGUMENT ERROR\r\n", 20) > 0 ? 0 : 1;
@@ -81,6 +75,8 @@ int smtp_handlecode(struct client *client, int code) {
     case 552: return net_tx(client, (ucp)"552 TOO MUCH DATA!\r\n", 20) > 0 ? 0 : 1;
     case 554: return net_tx(client, (ucp)"554 BAD MAIL DATA!\r\n", 20) > 0 ? 0 : 1;
     case 550: return net_tx(client, (ucp)"550 USER NOT LOCAL\r\n", 20) > 0 ? 0 : 1;
+    case 8550: /* a 550 about the sender */
+        return net_tx(client, (ucp)"550 NO SPF PASS :(\r\n", 20) > 0 ? 0 : 1;
     /* Unknown??!? */
     default: return 0;
     }

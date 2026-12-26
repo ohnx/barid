@@ -3,7 +3,6 @@
 INCLUDES+=-Iinclude/ -Idist/mbedtls/include -Idist/inih -isystem dist/libspf2/src/include
 LIBS=-lpthread -Ldist/ -lmbedtls -lmbedcrypto -lmbedx509 -linih -lspf2 -l:libresolv.a
 CFLAGS+=$(INCLUDES) -Wall -Werror -Wextra -std=c99 -pedantic -D_DEFAULT_SOURCE -D_GNU_SOURCE
-CFLAGS+=-DUSE_PTHREADS
 # hardening for the server build (make HARDEN= HARDEN_LD= to turn it off)
 HARDEN?=-O2 -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2
 HARDEN_LD?=-Wl,-z,relro -Wl,-z,now
@@ -54,7 +53,7 @@ $(OUTPUT): dist/libmbedtls.a dist/libspf2.a dist/libinih.a $(OBJ)
 debug: HARDEN=
 debug: CFLAGS += -g -O0
 debug: $(OUTPUT)
-debug: CFLAGS+=-g -O0 -DUSE_PTHREADS -DDEBUG
+debug: CFLAGS+=-g -O0 -DDEBUG
 
 ################################################################################
 #                                   FUZZING                                    #

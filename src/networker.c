@@ -3,18 +3,18 @@
 #include <stdlib.h>
 /* epoll-family functions */
 #include <sys/epoll.h>
-/* strstr(), strncmp() */
+/* memmem(), strncmp() */
 #include <string.h>
+/* write() */
+#include <unistd.h>
 
-/* mbedtls_ssl_free */
+/* MBEDTLS_ERR_SSL_* */
 #include "mbedtls/ssl.h"
 
-/* running flag */
+/* struct client */
 #include "common.h"
 /* struct networker */
 #include "networker.h"
-/* serworker_deliver() */
-#include "serworker.h"
 /* mail family functions */
 #include "mail.h"
 /* smtp_handlecode() */
@@ -27,7 +27,6 @@
 #define xstr(s) str(s)
 #define str(s) #s
 
-#include <errno.h>
 /* pthread_mutex_lock() */
 #include <pthread.h>
 /* shutdown() */
@@ -46,15 +45,8 @@ static time_t networker_now(void) {
     return ts.tv_sec;
 }
 
-static int networker_sameip(const struct sockaddr_storage *a, const struct sockaddr_storage *b) {
-    if (a->ss_family != b->ss_family) return 0;
-    if (a->ss_family == AF_INET6)
-        return !memcmp(&(((const struct sockaddr_in6 *)a)->sin6_addr),
-                       &(((const struct sockaddr_in6 *)b)->sin6_addr), sizeof(struct in6_addr));
-    if (a->ss_family == AF_INET)
-        return ((const struct sockaddr_in *)a)->sin_addr.s_addr ==
-               ((const struct sockaddr_in *)b)->sin_addr.s_addr;
-    return 0;
+static int networker_sameip(const struct in6_addr *a, const struct in6_addr *b) {
+    return !memcmp(a, b, sizeof(*a));
 }
 
 /*
@@ -70,7 +62,8 @@ int networker_track(struct client *client, int max_total, int max_per_ip) {
     if (max_total > 0 && clients_n >= max_total) goto full;
     if (max_per_ip > 0) {
         for (c = clients; c; c = c->next)
-            if (networker_sameip(&(c->peer), &(client->peer)) && ++n >= max_per_ip) goto full;
+            if (networker_sameip(&(c->peer.sin6_addr), &(client->peer.sin6_addr)) &&
+                ++n >= max_per_ip) goto full;
     }
 
     client->last_active = networker_now();
@@ -100,9 +93,11 @@ static void networker_untrack(struct client *client) {
     pthread_mutex_unlock(&clients_lock);
 }
 
-static void networker_touch(struct client *client) {
+/* the client isn't idle (and with busy set, won't be until the next call) */
+static void networker_touch(struct client *client, int busy) {
     pthread_mutex_lock(&clients_lock);
     client->last_active = networker_now();
+    client->busy = busy;
     pthread_mutex_unlock(&clients_lock);
 }
 
@@ -121,7 +116,7 @@ void networker_reap(int timeout) {
 
     pthread_mutex_lock(&clients_lock);
     for (c = clients; c; c = c->next)
-        if (now - c->last_active > timeout)
+        if (!c->busy && now - c->last_active > timeout)
             shutdown(c->cfd, SHUT_RDWR);
     pthread_mutex_unlock(&clients_lock);
 }
@@ -135,14 +130,30 @@ void networker_drop(struct client *client) {
 }
 
 /*
- * handle one epoll event for a client. returns NW_KEEP if the client should
- * be re-armed in epoll, or NW_CLOSE if it should be dropped. (NW_EXIT, stop
- * the worker, is never returned: nothing a client does should stop a worker
- * that is serving everyone else.)
+ * wait for the next event for a client. another worker may get that event, and
+ * drop the client, right away: don't touch the client after calling this
  */
-enum nw_result networker_process(struct networker *self, struct client *client, uint32_t events) {
-    struct mail *email_tmp;
-    int rcn, ll, i, lc, queued;
+void networker_rearm(int efd, struct client *client, uint32_t events) {
+    struct epoll_event evt = {0};
+
+    evt.events = events | EPOLLONESHOT | EPOLLRDHUP;
+    evt.data.ptr = client;
+    if (epoll_ctl(efd, EPOLL_CTL_MOD, client->cfd, &evt) < 0) {
+        logger_log(WARN, "Failed to listen to client %d!", client->cfd);
+        networker_drop(client);
+    }
+}
+
+/* what to do with a client after networker_process() */
+enum nw_result {
+    NW_KEEP,    /* wait for more from the client */
+    NW_DELIVER, /* pass the client, and its mail, to a delivery worker */
+    NW_CLOSE    /* drop the client */
+};
+
+/* handle one epoll event for a client */
+static enum nw_result networker_process(struct networker *self, struct client *client, uint32_t events) {
+    int rcn, ll, i, lc;
     unsigned char *lns, *lptr;
     enum known_verbs lverb;
 
@@ -151,7 +162,7 @@ enum nw_result networker_process(struct networker *self, struct client *client, 
         (events & EPOLLERR) ||
         (events & EPOLLHUP)) goto client_cleanup;
 
-    if ((events & EPOLLOUT) && client->state == S_BRANDNEW) {
+    if (client->state == S_BRANDNEW) {
         /* brand new connection */
         smtp_handlecode(client, 220);
 
@@ -161,11 +172,8 @@ enum nw_result networker_process(struct networker *self, struct client *client, 
         goto next_evt;
     }
 
-    /* ??? programmer error?? */
-    if (!(events & EPOLLIN) && !(events & EPOLLPRI)) {
-        logger_log(WARN, "wat %d", events);
-        goto next_evt;
-    }
+    /* back from a delivery worker: the buffer may hold more lines already */
+    if (events & EPOLLOUT) goto parse;
 
     /* for some states it is unsafe to perform a read right away */
     if (client->state == S_SSL_HS) {
@@ -201,6 +209,7 @@ rx_again:
     /* update the offset */
     client->bio += rcn;
 
+parse:
     /* start from the start of the buffer */
     lns = client->buf;
     lptr = NULL;
@@ -228,49 +237,24 @@ next_line:
     /* Check if we are in data mode */
     if (client->state == S_END_DATA) {
         if (ll == 1 && *lns == '.') {
-            /* end of data. if anything went wrong while receiving it, this
-             * is the time to say so (and to drop the mail) */
+            /* end of data */
+            client->state = S_MAIL;
+
+            /* if anything went wrong while receiving it, this is the time to
+             * say so (and to drop the mail) */
             if (client->data_err) {
                 lc = client->data_err;
                 client->data_err = 0;
                 mail_reset(client->mail);
-                client->state = S_MAIL;
                 goto line_handle_code;
             }
 
-            /* create a new mail with the server info */
-            email_tmp = mail_new(client->mail->froms_v);
-            if (!email_tmp) {
-                logger_log(WARN, "Server out of memory!");
-                mail_reset(client->mail);
-                client->state = S_MAIL;
-                lc = 451;
-                goto line_handle_code;
-            }
-
-            /* set using ssl or not */
-            if (client->ssl) mail_setattr(client->mail, SSL_USED, NULL);
-
-            /* set remote address (needed for SPF and the log), then
-             * deliver this mail */
-            if (mail_setattr(client->mail, REMOTE_ADDR, (const char *)&(client->cfd))) {
-                logger_log(WARN, "Could not get the address of a client!");
-                mail_destroy(client->mail);
-                lc = 451;
-            } else if ((queued = serworker_deliver(self->pfd, client->mail))) {
-                if (queued < 0) logger_log(WARN, "Failed to queue mail for delivery!");
-                mail_destroy(client->mail);
-                lc = queued > 0 ? 8452 : 451;
-            } else {
-                lc = 250;
-            }
-
-            /* overwrite the old one */
-            client->mail = email_tmp;
-
-            /* start the process all over again! */
-            client->state = S_MAIL;
-            goto line_handle_code;
+            /* a delivery worker takes over, and replies once the mail is
+             * delivered. keep what else the client has sent for after that */
+            lns = lptr + 2;
+            client->bio -= lns - client->buf;
+            memmove(client->buf, lns, client->bio);
+            return NW_DELIVER;
         }
 
         /* this mail has already failed; just wait for the end */
@@ -356,7 +340,7 @@ next_line:
 
         /* initialize the mail struct */
         if (client->mail) mail_reset(client->mail);
-        else client->mail = mail_new(NULL);
+        else client->mail = mail_new();
         if (!(client->mail)) {
             logger_log(WARN, "Server out of memory!");
             goto client_cleanup;
@@ -471,9 +455,6 @@ line_handle_code:
         /* no problemo, go to next line */
         goto next_line;
 
-    /* search for next line */
-    goto next_line;
-
 parsing_done:
     if (lns == client->buf) {
         if (client->bio + 1 >= LARGEBUF) {
@@ -528,44 +509,31 @@ client_cleanup:
     return NW_CLOSE;
 }
 
-#ifndef USE_PTHREADS
-int networker_loop(void *z) {
-#else
-void *networker_loop(void *z) {
-#endif
-    struct networker *self = (struct networker *)z;
-    struct epoll_event epevnt;
+int networker_step(struct networker *self, int timeout) {
+    struct epoll_event evt;
     struct client *client;
 
-    for (;;) {
-        if (epoll_wait(self->efd, &epevnt, 1, -1) < 0) {
-            if (errno == EINTR && running) continue;
-            break;
-        }
-        client = (struct client *)(epevnt.data.ptr);
+    if (epoll_wait(self->efd, &evt, 1, timeout) < 1) return 0;
+    client = evt.data.ptr;
+    networker_touch(client, 0);
 
-        /* not idle */
-        networker_touch(client);
-
-        switch (networker_process(self, client, epevnt.events)) {
-        case NW_KEEP:
-            /* resume listening for data from this client on the socket */
-            epevnt.events = EPOLLIN | EPOLLONESHOT | EPOLLRDHUP;
-            if (epoll_ctl(self->efd, EPOLL_CTL_MOD, client->cfd, &epevnt) < 0) {
-                logger_log(WARN, "Failed to listen to client %d!", client->cfd);
-                networker_drop(client);
-                continue;
-            }
-            if (!running) return 0;
-            break;
-        case NW_CLOSE:
-            /* clean up client data */
-            networker_drop(client);
-            break;
-        case NW_EXIT:
-            return 0;
-        }
+    switch (networker_process(self, client, evt.events)) {
+    case NW_KEEP:
+        networker_rearm(self->efd, client, EPOLLIN);
+        break;
+    case NW_DELIVER:
+        networker_touch(client, 1);
+        if (write(self->pfd, &client, sizeof(client)) == (ssize_t)sizeof(client)) break;
+        logger_log(WARN, "Failed to queue mail for delivery!");
+        /* fall through */
+    case NW_CLOSE:
+        networker_drop(client);
     }
 
-    return 0;
+    return 1;
+}
+
+void *networker_loop(void *z) {
+    for (;;) networker_step((struct networker *)z, -1);
+    return NULL;
 }

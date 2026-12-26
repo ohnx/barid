@@ -15,9 +15,7 @@
 enum mail_attr {
     FROMS,
     FROM,
-    TO,
-    SSL_USED,
-    REMOTE_ADDR
+    TO
 };
 
 /* longest mailbox (file) name, as for an RFC 5321 local part */
@@ -25,7 +23,7 @@ enum mail_attr {
 
 void mail_set_allowed(struct barid_conf *conf);
 int mail_mailbox(const char *addr, char *out, size_t outsz);
-struct mail *mail_new(const char *froms);
+struct mail *mail_new(void);
 int mail_reset(struct mail *email);
 int mail_setattr(struct mail *email, enum mail_attr attr, const char *data);
 int mail_addattr(struct mail *email, enum mail_attr attr, const char *data);

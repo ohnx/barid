@@ -4,26 +4,13 @@
 /* struct spfcheck */
 #include "spfcheck.h"
 
-/* queue a mail for the delivery workers: 0 if queued, 1 if the queue is full
- * (try again later), -1 on error. a queued mail belongs to the workers */
-int serworker_deliver(int fd, struct mail *mail);
-#ifndef USE_PTHREADS
-int serworker_loop(void *z);
-#else
+/* pthread_t */
 #include <pthread.h>
-void *serworker_loop(void *z);
-#endif
 
 /* handle for serworkers */
 struct serworker {
-#ifndef USE_PTHREADS
-    /* thread handle and stack */
-    int pid;
-    void *stack;
-#else
     /* thread handle */
     pthread_t thread;
-#endif
 
     /* main barid config */
     struct barid_conf *sconf;
@@ -31,10 +18,16 @@ struct serworker {
     /* SPF checker for this worker (NULL when SPF is off) */
     struct spfcheck *spf;
 
-    /* serialization fd */
+    /* clients with a mail to deliver come in here (as pointers) */
     int pfd;
+
+    /* and go back to the network workers here (epoll fd) */
+    int efd;
 };
 
-void serworker_process(struct serworker *self, struct mail *mail);
+/* wait for a client, deliver its mail, and reply to it. returns 0 if there was
+ * no client */
+int serworker_step(struct serworker *self);
+void *serworker_loop(void *z);
 
 #endif /* __SERWORKER_H_INC */

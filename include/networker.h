@@ -7,12 +7,8 @@
 /* struct barid_conf */
 #include "common.h"
 
-#ifndef USE_PTHREADS
-int networker_loop(void *z);
-#else
+/* pthread_t */
 #include <pthread.h>
-void *networker_loop(void *z);
-#endif
 
 /* verbs that this server supports */
 enum known_verbs {
@@ -30,14 +26,8 @@ enum known_verbs {
 
 /* handle for networkers */
 struct networker {
-#ifndef USE_PTHREADS
-    /* thread handle and stack */
-    int pid;
-    void *stack;
-#else
     /* thread handle */
     pthread_t thread;
-#endif
 
     /* main barid config */
     struct barid_conf *sconf;
@@ -49,14 +39,11 @@ struct networker {
     int pfd;
 };
 
-/* what to do with a client after networker_process() */
-enum nw_result {
-    NW_KEEP,  /* re-arm the client in epoll */
-    NW_CLOSE, /* drop the client */
-    NW_EXIT   /* stop this worker */
-};
-
-enum nw_result networker_process(struct networker *self, struct client *client, uint32_t events);
+/* wait up to timeout ms (-1: forever) for something to happen to a client, and
+ * handle it. returns 0 if nothing did */
+int networker_step(struct networker *self, int timeout);
+void *networker_loop(void *z);
+void networker_rearm(int efd, struct client *client, uint32_t events);
 void networker_drop(struct client *client);
 int networker_track(struct client *client, int max_total, int max_per_ip);
 void networker_reap(int timeout);

@@ -9,20 +9,16 @@
 #include <netinet/in.h>
 /* inet_pton() */
 #include <arpa/inet.h>
-/* fnctl() */
+/* write(), usleep(), setuid() */
 #include <unistd.h>
-/* fnctl() */
+/* fcntl() */
 #include <fcntl.h>
 /* errno */
 #include <errno.h>
-/* sig_atomic_t, struct sigaction, sigaction(), etc. */
+/* signal() */
 #include <signal.h>
 /* epoll-family functions */
 #include <sys/epoll.h>
-/* clone() and associated flags */
-#include <sched.h>
-/* waitpid() */
-#include <sys/wait.h>
 /* poll() */
 #include <poll.h>
 /* getpwnam() */
@@ -49,22 +45,6 @@
 /* mail_set_allowed() */
 #include "mail.h"
 
-/* global variables */
-sig_atomic_t running = 1;
-
-
-/* stack size for each child process */
-#define CHILD_STACKSIZE         65536
-
-#ifndef USE_PTHREADS
-/* flags to the clone call */
-/*
- * CLONE_FILES to share file descriptors, CLONE_SYSVSEM because why not,
- * CLONE_VM to share memory
- */
-#define CLONE_FLAGS (CLONE_FILES | CLONE_SYSVSEM | CLONE_VM)
-#endif
-
 /* set by server_conf() for settings we must not start with */
 static int conf_fatal = 0;
 
@@ -88,7 +68,7 @@ static int server_conf(void *c, const char *s, const char *k, const char *v) {
         } else if (!strcmp(k, "delivery")) {
             sconf->delivery = atoi(v);
             if (sconf->delivery <= 0 || sconf->delivery > 128) {
-                sconf->delivery = 2;
+                sconf->delivery = 32;
                 logger_log(WARN, "Invalid number of delivery workers, using default %d", sconf->delivery);
             }
         }
@@ -221,11 +201,6 @@ static void refuse_client(int cfd) {
     }
 }
 
-/* signal handler */
-static void cleanup(int signum) {
-    if (signum != SIGHUP) running = 0;
-}
-
 /* main function */
 int main(int argc, char **argv) {
     int sfd, efd, pfd[2], cfd, i, flg;
@@ -233,9 +208,7 @@ int main(int argc, char **argv) {
     struct networker *networkers;
     struct serworker *serworkers;
     struct epoll_event epint = {0};
-    struct sigaction action;
     struct pollfd lfd;
-    struct sockaddr_storage peer;
     socklen_t peerlen;
     struct client *client;
 
@@ -265,7 +238,7 @@ int main(int argc, char **argv) {
 
     /* config defaults */
     if (config->network <= 0) config->network = 2;
-    if (config->delivery <= 0) config->delivery = 2;
+    if (config->delivery <= 0) config->delivery = 32;
     if (!config->host) config->host = strdup("localhost");
     if (!config->domains) {
         logger_log(WARN, "No domains configured, accepting mail for all domains");
@@ -349,30 +322,10 @@ int main(int argc, char **argv) {
         networkers[i].pfd = pfd[1]; /* write end */
         networkers[i].sconf = config;
 
-#ifndef USE_PTHREADS
-        /* allocate stack for child */
-        networkers[i].stack = malloc(CHILD_STACKSIZE);
-        if (!networkers[i].stack) {
-            logger_log(ERR, "Failed to create worker thread");
-            return -__LINE__;
-        }
-
-        /* create new process with shared memory and running the networker_loop */
-        networkers[i].pid = clone(networker_loop,
-                                    (unsigned char *)networkers[i].stack + CHILD_STACKSIZE,
-                                    CLONE_FLAGS,
-                                    networkers + i
-                                    );
-        if (networkers[i].pid < 0) {
-            logger_log(ERR, "Failed to create worker thread: %s", strerror(errno));
-            return -__LINE__;
-        }
-#else
         if (pthread_create(&(networkers[i].thread), NULL, networker_loop, networkers + i)) {
             logger_log(ERR, "Failed to create worker thread");
             exit(-__LINE__);
         }
-#endif
     }
 
     /* set up worker threads' handles */
@@ -386,6 +339,7 @@ int main(int argc, char **argv) {
     for (i = 0; i < config->delivery; i++) {
         /* create swork workers */
         serworkers[i].pfd = pfd[0]; /* read end */
+        serworkers[i].efd = efd;
         serworkers[i].sconf = config;
         serworkers[i].spf = NULL;
         if (config->spf_enabled) {
@@ -401,89 +355,55 @@ int main(int argc, char **argv) {
             }
         }
 
-#ifndef USE_PTHREADS
-        /* allocate stack for child */
-        serworkers[i].stack = malloc(CHILD_STACKSIZE);
-        if (!serworkers[i].stack) {
-            logger_log(ERR, "Failed to create worker thread");
-            return -__LINE__;
-        }
-
-        /* create new process with shared memory and running the serworker_loop */
-        serworkers[i].pid = clone(serworker_loop,
-                                    (unsigned char *)serworkers[i].stack + CHILD_STACKSIZE,
-                                    CLONE_FLAGS,
-                                    serworkers + i
-                                    );
-        if (serworkers[i].pid < 0) {
-            logger_log(ERR, "Failed to create worker thread: %s", strerror(errno));
-            return -__LINE__;
-        }
-#else
         if (pthread_create(&(serworkers[i].thread), NULL, serworker_loop, serworkers + i)) {
             logger_log(ERR, "Failed to create worker thread");
             exit(-__LINE__);
         }
-#endif
     }
 
-    /* catch signals */
-    memset(&action, 0, sizeof(struct sigaction));
-    sigemptyset(&action.sa_mask);
-    action.sa_flags = SA_NODEFER;
-    /* cleanup after sigterm, sigint, and sighup */
-    action.sa_handler = cleanup;
-    sigaction(SIGTERM, &action, NULL);
-    sigaction(SIGINT, &action, NULL);
-    sigaction(SIGHUP, &action, NULL);
-    /* ignore sigpipe */
-    action.sa_handler = SIG_IGN;
-    sigaction(SIGPIPE, &action, NULL);
+    /*
+     * SIGTERM and SIGINT just end the process: a client only gets its 250 once
+     * its mail is delivered, so any mail this cuts short will be sent again
+     */
+    signal(SIGHUP, SIG_IGN);
+    signal(SIGPIPE, SIG_IGN);
 
     /* loop forever! */
     lfd.fd = sfd;
     lfd.events = POLLIN;
-    while (running) {
+    for (;;) {
         /* wait for a connection, waking up every second to check for idle
-         * clients (and for a stop signal another thread may have caught) */
+         * clients */
         flg = poll(&lfd, 1, 1000);
         networker_reap(config->timeout);
         if (flg <= 0) continue;
 
-        /* accept a connection */
-        peerlen = sizeof(peer);
-        if ((cfd = accept4(sfd, (struct sockaddr *)&peer, &peerlen, SOCK_NONBLOCK | SOCK_CLOEXEC)) < 0) {
-            switch (errno) {
-            case EINTR:
-                /* a signal; check if we should stop */
-                continue;
-            case EMFILE:
-            case ENFILE:
-            case ENOBUFS:
-            case ENOMEM:
-                /*
-                 * out of file descriptors or memory: a flood of connections
-                 * must not make the server exit. back off and try again
-                 * (the connection waits in the backlog meanwhile).
-                 */
-                logger_log(WARN, "Failed to accept a connection: %s", strerror(errno));
-                usleep(100000);
-                continue;
-            default:
-                /* the client went away before we got to it, etc. */
-                continue;
-            }
-        }
-
         /* allocate memory for the client */
         if (!(client = calloc(1, sizeof(struct client)))) {
             logger_log(WARN, "Server out of memory when accepting client!");
-            close(cfd);
+            usleep(100000);
+            continue;
+        }
+        client->state = S_BRANDNEW;
+
+        /* accept a connection */
+        peerlen = sizeof(client->peer);
+        cfd = accept4(sfd, (struct sockaddr *)&client->peer, &peerlen, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (cfd < 0) {
+            /*
+             * out of file descriptors or memory: a flood of connections must
+             * not make the server exit. back off and try again (the connection
+             * waits in the backlog meanwhile). other errors only mean that the
+             * client went away before we got to it
+             */
+            if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM) {
+                logger_log(WARN, "Failed to accept a connection: %s", strerror(errno));
+                usleep(100000);
+            }
+            free(client);
             continue;
         }
         client->cfd = cfd;
-        client->state = S_BRANDNEW;
-        memcpy(&(client->peer), &peer, peerlen < sizeof(peer) ? peerlen : sizeof(peer));
 
         /* enforce the connection limits */
         if (networker_track(client, config->max_conn, config->max_conn_ip)) {
@@ -500,42 +420,4 @@ int main(int argc, char **argv) {
             continue;
         }
     }
-
-    /* cleanup */
-    logger_log(ERR, "%s quitting!", MAILVER);
-
-    for (int i = 0; i < config->network; i++) {
-#ifndef USE_PTHREADS
-        /* before clearing the stacks, waitpid just in case */
-        waitpid(networkers[i].pid, NULL, 0);
-        free(networkers[i].stack);
-#else
-        pthread_kill(networkers[i].thread, SIGTERM);
-        pthread_join(networkers[i].thread, NULL);
-#endif
-    }
-    free(networkers);
-
-    for (int i = 0; i < config->delivery; i++) {
-#ifndef USE_PTHREADS
-        /* before clearing the stacks, waitpid just in case */
-        waitpid(serworkers[i].pid, NULL, 0);
-        free(serworkers[i].stack);
-#else
-        pthread_kill(serworkers[i].thread, SIGTERM);
-        pthread_join(serworkers[i].thread, NULL);
-#endif
-        spfcheck_free(serworkers[i].spf);
-    }
-    free(serworkers);
-
-    net_deinit_ssl();
-    smtp_freedynamic();
-
-    free(config->host);
-    free(config->domains);
-    free(config->accounts);
-    free(config);
-
-    return 0;
 }

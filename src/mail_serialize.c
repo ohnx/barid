@@ -97,6 +97,11 @@ int mail_serialize_mbox(struct mail *email, const char *account) {
                            memcmp(magic, "From ", sizeof(magic))))
         goto fail;
 
+    /* if barid was ever stopped halfway through a mail, end that line */
+    if (st.st_size > 0 && pread(fd, magic, 1, st.st_size - 1) == 1 && *magic != '\n' &&
+        write(fd, "\n", 1) != 1)
+        goto fail;
+
     /* unbuffered, so a failed write can be cleanly undone below */
     fp = fdopen(fd, "a");
     if (fp == NULL) goto fail;

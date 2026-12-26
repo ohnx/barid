@@ -167,12 +167,3 @@ int net_init_ssl(const char *ssl_cert, const char *ssl_key) {
     ssl_init = 1;
     return 0;
 }
-
-void net_deinit_ssl(void) {
-    if (!ssl_init) return;
-    mbedtls_x509_crt_free(&srvcert);
-    mbedtls_pk_free(&pkey);
-    mbedtls_ssl_config_free(&ssl_conf);
-    mbedtls_ctr_drbg_free(&ctr_drbg);
-    mbedtls_entropy_free(&entropy);
-}
