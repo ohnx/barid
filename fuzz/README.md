@@ -55,7 +55,7 @@ lookups (`corpus/spf/include-fanout` makes libspf2 on its own do 2186) or
 passes a sender that has no SPF record.
 
 `fuzz_spf` compiles libspf2 from `dist/libspf2` with the sanitizers, minus
-two known, harmless cases of undefined behaviour listed in `spf.ignorelist`
+three known, harmless cases of undefined behaviour listed in `spf.ignorelist`
 (they are in upstream libspf2 too, and would otherwise stop every run).
 
 AFL++ can drive the same harnesses: build with `make fuzz FUZZ_CC=afl-clang-fast`.

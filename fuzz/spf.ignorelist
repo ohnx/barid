@@ -12,3 +12,10 @@ fun:SPF_c_parse_cidr
 # which overflows before the range check (the result is still checked).
 [signed-integer-overflow]
 fun:SPF_c_parse_var
+
+# SPF_c_parse_cidr_ip4() puts the result of strtoul() in an int, so a huge CIDR
+# length ("a/99999999999999999999") passes its range check as -1, and then
+# SPF_i_match_ip4() shifts by a negative number. All that changes is which
+# addresses the sender's own record matches.
+[shift]
+fun:SPF_i_match_ip4
