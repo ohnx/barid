@@ -371,7 +371,7 @@ int main(int argc, char **argv) {
         }
 
         /* allocate memory for the client */
-        if (!(epint.data.ptr = malloc(sizeof(struct client)))) {
+        if (!(epint.data.ptr = calloc(1, sizeof(struct client)))) {
             logger_log(WARN, "Server out of memory when accepting client!");
             close(cfd);
             continue;

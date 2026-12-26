@@ -101,6 +101,11 @@ struct client {
     /* SSL context */
     mbedtls_ssl_context *ssl;
 
+    /* error to report at the end of DATA (0: none so far) */
+    int data_err;
+    /* discarding the rest of a line that was too long */
+    unsigned char skip_line;
+
     /* how many bytes of the input buffer have already been used */
     unsigned int bio;
     /* input buffer */

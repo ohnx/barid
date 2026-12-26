@@ -110,8 +110,15 @@ next_line:
     /* update our search to begin at the end of lptr */
     if (lptr) lns = lptr + 2;
 
-    if (!(lptr = (unsigned char *)strstr((char *)lns, "\r\n")))
+    /* find the end of this line (by length: the line may contain NULs) */
+    if (!(lptr = memmem(lns, client->buf + client->bio - lns, "\r\n", 2)))
         goto parsing_done; /* done reading all lines */
+
+    /* the rest of a line that was too long: throw it away too */
+    if (client->skip_line) {
+        client->skip_line = 0;
+        goto next_line;
+    }
 
     /* this line starts at lns and ends at lptr */
     ll = lptr - lns;
@@ -121,13 +128,26 @@ next_line:
 
     /* Check if we are in data mode */
     if (client->state == S_END_DATA) {
-        /* change \0\n to \n\0 for data appending purposes */
-        *lptr = '\n';
-        *(lptr + 1) = '\0';
+        if (ll == 1 && *lns == '.') {
+            /* end of data. if anything went wrong while receiving it, this
+             * is the time to say so (and to drop the mail) */
+            if (client->data_err) {
+                lc = client->data_err;
+                client->data_err = 0;
+                mail_reset(client->mail);
+                client->state = S_MAIL;
+                goto line_handle_code;
+            }
 
-        if (*lns == '.' && lns[1] == '\n') {
             /* create a new mail with the server info */
             email_tmp = mail_new(client->mail->froms_v);
+            if (!email_tmp) {
+                logger_log(WARN, "Server out of memory!");
+                mail_reset(client->mail);
+                client->state = S_MAIL;
+                lc = 451;
+                goto line_handle_code;
+            }
 
             /* set using ssl or not */
             if (client->ssl) mail_setattr(client->mail, SSL_USED, NULL);
@@ -136,23 +156,48 @@ next_line:
             mail_setattr(client->mail, REMOTE_ADDR, (const char *)&(client->cfd));
 
             /* deliver this mail */
-            serworker_deliver(self->pfd, client->mail);
+            if (serworker_deliver(self->pfd, client->mail)) {
+                logger_log(WARN, "Failed to queue mail for delivery!");
+                mail_destroy(client->mail);
+                lc = 451;
+            } else {
+                lc = 250;
+            }
 
             /* overwrite the old one */
             client->mail = email_tmp;
 
             /* start the process all over again! */
             client->state = S_MAIL;
-            lc = 250;
             goto line_handle_code;
         }
 
+        /* this mail has already failed; just wait for the end */
+        if (client->data_err) goto next_line;
+
+        /* NUL bytes have no place in a mail (and would truncate the line) */
+        if (memchr(lns, '\0', ll)) {
+            client->data_err = 554;
+            goto next_line;
+        }
+
+        /* change \0\n to \n\0 for data appending purposes */
+        *lptr = '\n';
+        *(lptr + 1) = '\0';
+
         i = mail_appenddata(client->mail, (char *)(lns));
         switch (i) {
-        case MAIL_ERROR_DATAMAX: lc = 552; goto line_handle_code; break;
-        case MAIL_ERROR_OOM: lc = 451; goto line_handle_code; break;
+        case MAIL_ERROR_NONE: break;
+        case MAIL_ERROR_DATAMAX: client->data_err = 552; break;
+        default: client->data_err = 451; break;
         }
         goto next_line;
+    }
+
+    /* commands with NUL bytes in them are not valid either */
+    if (memchr(lns, '\0', ll)) {
+        lc = 8500;
+        goto line_handle_code;
     }
 
     /* at this point we are expecting a verb */
@@ -314,10 +359,30 @@ line_handle_code:
 parsing_done:
     if (lns == client->buf) {
         if (client->bio + 1 >= LARGEBUF) {
-            /* no newlines found and the data is at max length; this line is too long */
-            smtp_handlecode(client, 500);
+            /*
+             * no newlines found and the data is at max length; this line is
+             * too long. throw all of it away, up to the next CRLF: carrying
+             * on part-way through it would let the rest of a long line be
+             * taken as a separate line (a command, or the "." that ends
+             * DATA), which is how SMTP smuggling works.
+             */
+            if (!client->skip_line) {
+                if (client->state == S_END_DATA) {
+                    /* report it once the mail ends */
+                    if (!client->data_err) client->data_err = 500;
+                } else if (smtp_handlecode(client, 500)) {
+                    goto client_cleanup;
+                }
+                client->skip_line = 1;
+            }
 
-            client->bio = 0;
+            /* keep a trailing CR, it may be the start of the CRLF */
+            if (client->buf[client->bio - 1] == '\r') {
+                client->buf[0] = '\r';
+                client->bio = 1;
+            } else {
+                client->bio = 0;
+            }
         }
         /* no newlines here, but there's still room, so just read more. */
     } else {

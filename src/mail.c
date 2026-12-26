@@ -295,18 +295,27 @@ int mail_addattr(struct mail *email, enum mail_attr attr, const char *data) {
 }
 
 int mail_appenddata(struct mail *email, const char *data) {
-    int data_len;
-    char appB;
+    const char *p, *nl, *end;
+    char *out;
+    int data_len, extra;
 
     /* Replace .. with single . (specs in SMTP) */
     if (*data == '.') data++;
 
     /* get data length */
     data_len = strlen(data) + 1;
-    
-    /* Need to add a '>' to 'From ' */
-    appB = !strncmp(data, "From ", 5);
-    if (appB) data_len++;
+    end = data + data_len - 1;
+
+    /*
+     * mbox needs a '>' in front of every line that starts with "From ".
+     * a line here is not just the SMTP line: a bare LF inside it is a line
+     * break in the mbox too, so check after each of those as well (or a
+     * sender could start a forged message in the middle of their own).
+     */
+    extra = 0;
+    for (p = data; p; p = (nl = memchr(p, '\n', end - p)) ? nl + 1 : NULL)
+        if (end - p >= 5 && !memcmp(p, "From ", 5)) extra++;
+    data_len += extra;
 
     /* check there's enough room for this line of data (if not, realloc) */
     while (((email->extra).data_total_len) < (email->data_c + data_len)) {
@@ -331,14 +340,16 @@ int mail_appenddata(struct mail *email, const char *data) {
         email->data_v = (char *)x;
     }
 
-    /* copy data over */
-    if (!appB)
-        memcpy(email->data_v + email->data_c, data, data_len);
-    else {
-        /* Need to add a '>' to 'From ' */
-        memcpy(email->data_v + email->data_c + 1, data, data_len - 1);
-        *(email->data_v + email->data_c) = '>';
+    /* copy data over, adding the '>'s */
+    out = email->data_v + email->data_c;
+    for (p = data; p < end; p = nl) {
+        if (end - p >= 5 && !memcmp(p, "From ", 5)) *(out++) = '>';
+        nl = memchr(p, '\n', end - p);
+        nl = nl ? nl + 1 : end;
+        memcpy(out, p, nl - p);
+        out += nl - p;
     }
+    *out = '\0';
 
     /* update bytes used */
     email->data_c += data_len - 1; /* we want the next copy to overwrite NULL */
