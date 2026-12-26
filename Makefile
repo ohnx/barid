@@ -4,6 +4,9 @@ INCLUDES+=-Iinclude/ -Idist/mbedtls/include -Idist/inih -isystem dist/libspf2/sr
 LIBS=-lpthread -Ldist/ -lmbedtls -lmbedcrypto -lmbedx509 -linih -lspf2 -l:libresolv.a
 CFLAGS+=$(INCLUDES) -Wall -Werror -Wextra -std=c99 -pedantic -D_DEFAULT_SOURCE -D_GNU_SOURCE
 CFLAGS+=-DUSE_PTHREADS
+# hardening for the server build (make HARDEN= HARDEN_LD= to turn it off)
+HARDEN?=-O2 -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2
+HARDEN_LD?=-Wl,-z,relro -Wl,-z,now
 
 OBJ=objs/server.o objs/logger.o objs/networker.o objs/serworker.o objs/net.o
 OBJ+=objs/smtp.o objs/mail.o objs/mail_serialize.o
@@ -42,12 +45,13 @@ dist/libinih.a:
 # every object depends on every header: struct layouts are shared
 objs/%.o: src/%.c $(wildcard include/*.h)
 	@mkdir -p objs/
-	$(CC) -c -o $@ $< $(CFLAGS) $(EXTRA)
+	$(CC) -c -o $@ $< $(CFLAGS) $(HARDEN) $(EXTRA)
 
 $(OUTPUT): dist/libmbedtls.a dist/libspf2.a dist/libinih.a $(OBJ)
-	$(CC) $(OBJ) -o $@ $(LIBS) $(CFLAGS)
+	$(CC) $(OBJ) -o $@ $(LIBS) $(CFLAGS) $(HARDEN) $(HARDEN_LD)
 
 .PHONY: debug
+debug: HARDEN=
 debug: CFLAGS += -g -O0
 debug: $(OUTPUT)
 debug: CFLAGS+=-g -O0 -DUSE_PTHREADS -DDEBUG
