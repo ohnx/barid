@@ -344,9 +344,9 @@ int main(int argc, char **argv) {
         serworkers[i].spf = NULL;
         if (config->spf_enabled) {
 #ifdef DEBUG
-            serworkers[i].spf = spfcheck_new(NULL, 1);
+            serworkers[i].spf = spfcheck_new(1);
 #else
-            serworkers[i].spf = spfcheck_new(NULL, 0);
+            serworkers[i].spf = spfcheck_new(0);
 #endif
             /* don't run without the SPF checks that were asked for */
             if (!serworkers[i].spf) {

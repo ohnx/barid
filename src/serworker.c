@@ -32,7 +32,7 @@ static int serworker_process(struct serworker *self, struct client *client) {
     const char *tls = client->ssl ? "(secured using TLS)" : "(not secure)";
     const char *why;
     char ip[INET6_ADDRSTRLEN], hst[NI_MAXHOST], mbox[MAIL_MAILBOX_MAX + 1];
-    int i, code = 250;
+    int i, r, code = 250;
 
     /* ip info */
     if (IN6_IS_ADDR_V4MAPPED(&client->peer.sin6_addr))
@@ -43,11 +43,10 @@ static int serworker_process(struct serworker *self, struct client *client) {
         strcpy(hst, ip);
 
     /* check SPF */
-    if (self->spf && spfcheck_mailfrom(self->spf, (struct sockaddr_storage *)&client->peer,
-                                       strrchr(mail->from_v, '@') + 1, &why)) {
+    if (self->spf && (r = spfcheck_mailfrom(self->spf, &client->peer.sin6_addr, mail->from_v, &why))) {
         /* SPF verification failed, so skip delivering the mail */
         logger_log(INFO, "REJECTED mail from %s (%s) %s to %s due to %s", hst, ip, tls, mail->to_v, why);
-        return 8550;
+        return r > 0 ? 8550 : 451;
     }
 
     /* Display log */
