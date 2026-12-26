@@ -142,7 +142,7 @@ void networker_drop(struct client *client) {
  */
 enum nw_result networker_process(struct networker *self, struct client *client, uint32_t events) {
     struct mail *email_tmp;
-    int rcn, ll, i, lc;
+    int rcn, ll, i, lc, queued;
     unsigned char *lns, *lptr;
     enum known_verbs lverb;
 
@@ -257,10 +257,10 @@ next_line:
                 logger_log(WARN, "Could not get the address of a client!");
                 mail_destroy(client->mail);
                 lc = 451;
-            } else if (serworker_deliver(self->pfd, client->mail)) {
-                logger_log(WARN, "Failed to queue mail for delivery!");
+            } else if ((queued = serworker_deliver(self->pfd, client->mail))) {
+                if (queued < 0) logger_log(WARN, "Failed to queue mail for delivery!");
                 mail_destroy(client->mail);
-                lc = 451;
+                lc = queued > 0 ? 8452 : 451;
             } else {
                 lc = 250;
             }

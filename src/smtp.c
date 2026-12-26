@@ -69,6 +69,8 @@ int smtp_handlecode(struct client *client, int code) {
     case 450: return net_tx(client, (ucp)"450 BAD MAILBOX :(\r\n", 20) > 0 ? 0 : 1;
     case 451: return net_tx(client, (ucp)"451 INTERNAL ERROR\r\n", 20) > 0 ? 0 : 1;
     case 452: return net_tx(client, (ucp)"452 TOO MANY RCPTS\r\n", 20) > 0 ? 0 : 1;
+    case 8452: /* the delivery queue is full */
+        return net_tx(client, (ucp)"452 QUEUE IS FULL!\r\n", 20) > 0 ? 0 : 1;
     /* 500-family client-caused error */
     case 500: return net_tx(client, (ucp)"500 LINE TOO LONG!\r\n", 20) > 0 ? 0 : 1;
     case 501: return net_tx(client, (ucp)"501 ARGUMENT ERROR\r\n", 20) > 0 ? 0 : 1;

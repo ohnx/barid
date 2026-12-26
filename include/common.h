@@ -20,6 +20,17 @@
 #define MAIL_MAX_TO_C           131072
 #endif
 
+/* most mails waiting for the delivery workers at once, and the memory they
+ * may hold; past either, new mail gets a 452 (try again later). this also
+ * keeps the pipe to the workers from filling up, which would block the
+ * network workers */
+#ifndef MAIL_MAX_QUEUED
+#define MAIL_MAX_QUEUED         1024
+#endif
+#ifndef MAIL_MAX_QUEUED_BYTES
+#define MAIL_MAX_QUEUED_BYTES   ((size_t)16 * MAIL_MAX_DATA_C)
+#endif
+
 /* max number of distinct mailboxes a mail can be delivered to (RFC 5321
  * requires accepting at least 100) */
 #ifndef MAIL_MAX_RCPT

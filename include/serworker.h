@@ -4,6 +4,8 @@
 /* struct spfcheck */
 #include "spfcheck.h"
 
+/* queue a mail for the delivery workers: 0 if queued, 1 if the queue is full
+ * (try again later), -1 on error. a queued mail belongs to the workers */
 int serworker_deliver(int fd, struct mail *mail);
 #ifndef USE_PTHREADS
 int serworker_loop(void *z);

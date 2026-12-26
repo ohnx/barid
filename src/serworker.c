@@ -9,6 +9,10 @@
 #include <arpa/inet.h>
 /* getnameinfo() */
 #include <netdb.h>
+/* pthread_mutex_lock() */
+#include <pthread.h>
+/* time() */
+#include <time.h>
 
 /* running flag */
 #include "common.h"
@@ -21,12 +25,60 @@
 /* spfcheck_mailfrom() */
 #include "spfcheck.h"
 
-int serworker_deliver(int fd, struct mail *mail) {
-    return sizeof(mail) - write(fd, &mail, sizeof(mail));
+/* mails queued for (or being handled by) the delivery workers, and the
+ * memory they hold */
+static pthread_mutex_t queue_lock = PTHREAD_MUTEX_INITIALIZER;
+static size_t queue_mails, queue_bytes;
+static time_t queue_full_logged;
+
+/* about how much memory a mail holds */
+static size_t serworker_mailsize(const struct mail *mail) {
+    return sizeof(struct mail) + (size_t)mail->extra.data_total_len +
+           (size_t)mail->extra.to_total_len + (size_t)mail->from_c + (size_t)mail->froms_c;
 }
 
-/* check, log and deliver one mail, then free it */
+static void serworker_dequeue(size_t size) {
+    pthread_mutex_lock(&queue_lock);
+    queue_mails--;
+    queue_bytes -= size;
+    pthread_mutex_unlock(&queue_lock);
+}
+
+int serworker_deliver(int fd, struct mail *mail) {
+    size_t size = serworker_mailsize(mail), queued;
+    time_t now = time(NULL);
+    int full = 0, log = 0;
+
+    pthread_mutex_lock(&queue_lock);
+    queued = queue_mails;
+    if (queue_mails >= MAIL_MAX_QUEUED || queue_bytes + size > MAIL_MAX_QUEUED_BYTES) {
+        full = 1;
+        /* log it at most once a second */
+        if (now != queue_full_logged) {
+            queue_full_logged = now;
+            log = 1;
+        }
+    } else {
+        queue_mails++;
+        queue_bytes += size;
+    }
+    pthread_mutex_unlock(&queue_lock);
+
+    if (full) {
+        if (log) logger_log(WARN, "Delivery queue full (%zu mails), deferring new mail", queued);
+        return 1;
+    }
+
+    if (write(fd, &mail, sizeof(mail)) != (ssize_t)sizeof(mail)) {
+        serworker_dequeue(size);
+        return -1;
+    }
+    return 0;
+}
+
+/* check, log and deliver one (queued) mail, then free it */
 void serworker_process(struct serworker *self, struct mail *mail) {
+    size_t size = serworker_mailsize(mail);
     int i;
     char ip[46], hst[NI_MAXHOST], mbox[MAIL_MAILBOX_MAX + 1];
     const char *at, *why;
@@ -90,6 +142,7 @@ void serworker_process(struct serworker *self, struct mail *mail) {
 cleanup_mail:
     /* cleanup when done */
     mail_destroy(mail);
+    serworker_dequeue(size);
 }
 
 #ifndef USE_PTHREADS
