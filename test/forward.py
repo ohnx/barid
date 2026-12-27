@@ -288,6 +288,20 @@ def refuses_bare_cr_and_lf():
 
 
 @test
+def refuses_long_commands():
+    up = Upstream()
+    with Barid(up.port) as b:
+        eq(Client(b, b"EHLO " + b"x" * 600).hello, b"500 LINE TOO LONG!\r\n")
+        c = Client(b, b"EHLO " + b"x" * 255)
+        long = b"x" * 485
+        eq(c.mail(sender=b"<%s@b.example>" % long, rcpts=[b"<%s@example.com>" % long]), [RCPT_OK, MAIL_OK])
+        eq(c.cmd(b"MAIL FROM:<%s@b.example>" % (long + long)), b"500 LINE TOO LONG!\r\n")
+        eq(c.cmd(b"MAIL FROM:<a@b.example>"), b"250 OK\r\n")
+        eq(c.cmd(b"RCPT TO:<%s@example.com>" % (long + long)), b"500 LINE TOO LONG!\r\n")
+        eq(len(up.conns), 1)
+
+
+@test
 def refuses_addresses_with_two_meanings():
     up = Upstream()
     with Barid(up.port) as b:

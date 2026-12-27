@@ -320,6 +320,14 @@ next_line:
     case 'S': if (!strncasecmp((char *)lns, "STARTTLS", 8)) lverb = V_STLS; break;
     }
 
+    /* no command needs to be longer than this (RFC 5321 allows 512 bytes, and an
+     * extension like 8BITMIME a few more). all that a huge name is good for is
+     * to make the SPF check a lot of work */
+    if (ll > 600 && lverb != V_UNKN) {
+        lc = 500;
+        goto line_handle_code;
+    }
+
     /* default = 250 OK */
     lc = 250;
 
