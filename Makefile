@@ -1,7 +1,7 @@
 # libspf2's headers have an extra ';' that -pedantic rejects; -isystem keeps
 # that from failing the build
 INCLUDES+=-Iinclude/ $(MBED_INCLUDES) -Idist/inih -isystem dist/libspf2/src/include
-LIBS=-lpthread -Ldist/ -lmbedtls -linih -lspf2 -l:libresolv.a
+LIBS=-lpthread -Ldist/ -lmbedtls -linih -lspf2 -lresolv
 CFLAGS+=$(INCLUDES) -Wall -Werror -Wextra -std=c99 -pedantic -D_DEFAULT_SOURCE -D_GNU_SOURCE
 # hardening for the server build, and the libraries in it (make HARDEN=
 # HARDEN_LD= to turn it off). the sections are there to leave out all functions
@@ -108,7 +108,7 @@ fuzz/fuzz_spf: fuzz/fuzz_spf.c src/spfcheck.c include/spfcheck.h fuzz/spf.ignore
 	$(FUZZ_CC) -o $@ $< src/spfcheck.c $(SPF_SRC) -w -include string.h -DHAVE_CONFIG_H \
 		-Iinclude -Idist/libspf2 -Idist/libspf2/src/include -Idist/libspf2/src/libspf2 \
 		$(FUZZ_FLAGS) -fsanitize-ignorelist=fuzz/spf.ignorelist -fsanitize=fuzzer \
-		-Wl,--wrap=res_nquery -l:libresolv.a
+		-Wl,--wrap=res_nquery -lresolv
 
 .PHONY: fuzz
 fuzz: fuzz/fuzz_smtp fuzz/fuzz_forward fuzz/fuzz_spf
