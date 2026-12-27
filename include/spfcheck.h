@@ -26,12 +26,13 @@ struct spfcheck *spfcheck_new(int debug);
 void spfcheck_free(struct spfcheck *c);
 
 /*
- * check whether SPF lets ip (or the IPv4 address mapped into it) send mail
- * from an address: returns 0 if it does (pass). or else sets *why to the
- * reason (a static string), and returns 1 if it doesn't, or -1 if there was a
- * temporary problem and the client should try again later
+ * check whether SPF lets ip (or the IPv4 address mapped into it), which said
+ * that its name is helo, send mail from an address ("", the null sender: from
+ * helo). returns 0 if it does (pass). or else sets *why to the reason (a static
+ * string), and returns 1 if it doesn't, or -1 if there was a temporary problem
+ * and the client should try again later
  */
 int spfcheck_mailfrom(struct spfcheck *c, const struct in6_addr *ip,
-                      const char *from, const char **why);
+                      const char *helo, const char *from, const char **why);
 
 #endif /* __SPFCHECK_H_INC */

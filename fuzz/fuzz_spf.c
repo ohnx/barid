@@ -12,7 +12,8 @@
  *   2  the domain's SPF record, also served at inc.fuzz.test and every name
  *      under it, for include: ('|' separates several TXT records)
  *   3  TXT record at exp.fuzz.test, for exp=exp.fuzz.test
- *   4  client IP address (IPv4, IPv6 or IPv4-mapped IPv6; default 192.0.2.1)
+ *   4  client IP address (IPv4, IPv6 or IPv4-mapped IPv6; default 192.0.2.1).
+ *      then maybe a space, and the name in its EHLO (default: the domain)
  *   5  TXT record for names LEAF_LABELS or more labels long under
  *      inc.fuzz.test, so that chains of include: can end without an error and
  *      fan out (libspf2 alone does millions of lookups for some of these)
@@ -48,7 +49,7 @@ static const char *dom, *rec, *expl, *leaf;
 static const uint8_t *corrupt;
 static size_t corrupt_n;
 
-static const char *next_line(char **p) {
+static char *next_line(char **p) {
     char *s = *p, *nl = strchr(s, '\n');
 
     *p = nl ? nl + 1 : s + strlen(s);
@@ -167,8 +168,8 @@ static void parse_ip(const char *s, struct in6_addr *ip) {
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     struct in6_addr ip;
     struct spfcheck *check;
-    const char *why = NULL, *from;
-    char *buf, *p;
+    const char *why = NULL, *from, *helo = NULL;
+    char *buf, *p, *client, *name;
     int r;
 
     p = buf = malloc(size + 1);
@@ -176,17 +177,26 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     memcpy(buf, data, size);
     buf[size] = '\0';
     from = next_line(&p);
-    dom = strrchr(from, '@') ? strrchr(from, '@') + 1 : from;
     rec = next_line(&p);
     expl = next_line(&p);
-    parse_ip(next_line(&p), &ip);
+    client = next_line(&p);
     leaf = next_line(&p);
     corrupt = (uint8_t *)p;
     corrupt_n = buf + size - p;
 
+    if ((name = strchr(client, ' '))) {
+        *name = '\0';
+        helo = name + 1;
+    }
+    parse_ip(client, &ip);
+    /* (a mail from the null sender comes from the EHLO name) */
+    dom = helo && !*from ? helo : from;
+    if (strrchr(dom, '@')) dom = strrchr(dom, '@') + 1;
+    if (!helo) helo = dom;
+
     if (!(check = spfcheck_new(0))) abort();
     lookups = 0;
-    r = spfcheck_mailfrom(check, &ip, from, &why);
+    r = spfcheck_mailfrom(check, &ip, helo, from, &why);
     if (!why || !*why) abort();
     /* (libspf2 lets the local host send anything) */
     if (r == 0 && !corrupt_n && !strcasestr(rec, "v=spf1") && !IN6_IS_ADDR_LOOPBACK(&ip) &&

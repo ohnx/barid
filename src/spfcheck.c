@@ -92,7 +92,7 @@ void spfcheck_free(struct spfcheck *c) {
 }
 
 int spfcheck_mailfrom(struct spfcheck *c, const struct in6_addr *ip,
-                      const char *from, const char **why) {
+                      const char *helo, const char *from, const char **why) {
     SPF_request_t *req;
     SPF_response_t *resp = NULL;
     struct in_addr v4;
@@ -111,7 +111,8 @@ int spfcheck_mailfrom(struct spfcheck *c, const struct in6_addr *ip,
         goto done;
     }
 
-    if (SPF_request_set_env_from(req, from)) goto done;
+    /* (some domains' records ask for the first one: %{h}) */
+    if (SPF_request_set_helo_dom(req, helo) || SPF_request_set_env_from(req, from)) goto done;
 
     c->lookups = 0;
     c->limited = 0;

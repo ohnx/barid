@@ -58,11 +58,11 @@ meanwhile, and the harness fails if it doesn't say to that server and to its
 client exactly what it should.
 
 `fuzz_spf` inputs are lines: the MAIL FROM address, its domain's SPF record, an
-explanation record, the client IP, and a record for names deep under
-`inc.fuzz.test` (so that chains of `include:` can end cleanly, as a sender's
-own DNS server can make them). What follows them corrupts the DNS packets that
-the harness answers libspf2's lookups with; see the comment at the top of
-`fuzz_spf.c`. Besides sanitizer reports (for reading past the end of a packet
+explanation record, the client IP and EHLO name, and a record for names deep
+under `inc.fuzz.test` (so that chains of `include:` can end cleanly, as a
+sender's own DNS server can make them). What follows them corrupts the DNS
+packets that the harness answers libspf2's lookups with; see the comment at the
+top of `fuzz_spf.c`. Besides sanitizer reports (for reading past the end of a packet
 too), the harness fails when a check makes more than `SPFCHECK_MAX_LOOKUPS`
 lookups (`corpus/spf/include-fanout` makes libspf2 on its own do 2186) or
 passes a sender that has no SPF record.

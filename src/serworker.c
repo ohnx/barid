@@ -43,9 +43,9 @@ static int serworker_process(struct serworker *self, struct client *client, char
     if (getnameinfo((struct sockaddr *)&client->peer, sizeof(client->peer), hst, sizeof(hst), NULL, 0, NI_NAMEREQD))
         strcpy(hst, ip);
 
-    /* check SPF (for the null sender, with the name from its EHLO) */
-    if (self->spf && (r = spfcheck_mailfrom(self->spf, &client->peer.sin6_addr,
-                                            *mail->from_v ? mail->from_v : mail->froms_v, &why))) {
+    /* check SPF */
+    if (self->spf && (r = spfcheck_mailfrom(self->spf, &client->peer.sin6_addr, mail->froms_v,
+                                            mail->from_v, &why))) {
         /* SPF verification failed, so skip delivering the mail */
         logger_log(INFO, "REJECTED mail from %s (%s) %s to %s due to %s", hst, ip, tls, mail->to_v, why);
         return r > 0 ? 8550 : 451;
