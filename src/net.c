@@ -147,6 +147,11 @@ int net_close(struct client *client) {
 /* log why the certificate or key can't be used. returns -1 */
 static int net_bad_file(const char *file, const char *what, int r) {
     if (access(file, R_OK)) logger_log(ERR, "Can't read the %s `%s`: %s", what, file, strerror(errno));
+    /* (a number above 0 is how many of the certificates in the file can't be
+     * used, such as an intermediate one with a P-256 key) */
+    else if (r > 0) logger_log(ERR, "Can't use %d of the certificates in `%s`, see barid.sample.ini", r, file);
+    else if (r == MBEDTLS_ERR_PK_UNKNOWN_NAMED_CURVE)
+        logger_log(ERR, "The %s `%s` uses a curve other than P-384, see barid.sample.ini", what, file);
     else logger_log(ERR, "Can't use the %s `%s` (mbed TLS error %d), see barid.sample.ini", what, file, r);
     return -1;
 }
@@ -173,8 +178,8 @@ int net_init_ssl(const char *ssl_cert, const char *ssl_key) {
         return -1;
     }
 
-    /* (dist/barid_tls_config.h leaves nothing to choose here but TLS 1.2 and a
-     * few safe cipher suites) */
+    /* (dist/barid_tls_config.h leaves nothing to choose here but TLS 1.2, P-384
+     * and a few safe cipher suites) */
     if (mbedtls_ssl_config_defaults(&ssl_conf, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM,
                                     MBEDTLS_SSL_PRESET_DEFAULT) ||
         mbedtls_ssl_conf_own_cert(&ssl_conf, &srvcert, &pkey)) {

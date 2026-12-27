@@ -44,10 +44,11 @@ To put barid in front of another mail server:
   [forward]. If the server checks SPF itself, consider `enable_spf = false`:
   barid refuses all mail that doesn't pass.
 
-STARTTLS needs a certificate (see [ssl] in barid.ini). barid speaks TLS 1.2, only
-with the cipher suites that are still considered safe, and compiles nothing else
-of mbed TLS (see dist/barid_tls_config.h). Clients that know none of them, which
-are very old, can't use STARTTLS.
+STARTTLS needs a certificate with an RSA or P-384 key (see [ssl] in barid.ini).
+barid speaks TLS 1.2, only with the cipher suites that are still considered safe
+and key exchange over P-384, and compiles nothing else of mbed TLS (see
+dist/barid_tls_config.h). Clients that know none of them, which are very old,
+can't use STARTTLS.
 
 test/forward.py tests forwarding with a fake server, and TLS. Fuzzing harnesses
 are in fuzz/ (see fuzz/README.md).

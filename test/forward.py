@@ -26,6 +26,7 @@ STEPS = ["PROXY", "EHLO", "MAIL", "RCPT", "DATA", "."]
 MAIL = b"Subject: hi\r\n\r\nhello\r\n"
 RSA = ["rsa:2048"]
 P256 = ["ec", "-pkeyopt", "ec_paramgen_curve:prime256v1"]
+P384 = ["ec", "-pkeyopt", "ec_paramgen_curve:secp384r1"]
 TESTS = {}
 
 
@@ -173,12 +174,15 @@ class Client:
         self.sock.sendall(line + b"\r\n")
         return self.reply()
 
-    def starttls(self, ciphers="DEFAULT"):
+    def starttls(self, ciphers="DEFAULT", curve=None):
+        """curve, if given, is the only one to offer for the key exchange"""
         eq(self.cmd(b"STARTTLS")[:4], b"220 ")
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         ctx.set_ciphers(ciphers)
+        if curve:
+            ctx.set_ecdh_curve(curve)
         self.file.close()
         self.sock = ctx.wrap_socket(self.sock)
         self.file = self.sock.makefile("rb")
@@ -508,7 +512,7 @@ def idle_clients_make_room():
 @test
 def starts_tls():
     mail = b"".join(b"%d " % i * 50 + b"\r\n" for i in range(5000))
-    for key in RSA, P256:
+    for key in RSA, P384:
         up = Upstream()
         with Barid(up.port, tls=key) as b:
             c = Client(b)
@@ -532,6 +536,45 @@ def refuses_weak_tls():
                 continue
             assert False, ciphers
         Client(b).starttls("ECDHE-RSA-AES128-GCM-SHA256")
+
+
+def chain(d, ca):
+    """makes a P-384 key in d, with a certificate for it from a CA with this kind of key, and returns
+    the [ssl] settings for them: the certificate file has the CA's certificate after the server's"""
+    def openssl(*args):
+        subprocess.run(("openssl",) + args, cwd=d, check=True, capture_output=True)
+    openssl("req", "-x509", "-nodes", "-subj", "/CN=ca.example", "-keyout", "ca.key", "-out", "ca.crt", "-newkey", *ca)
+    openssl("req", "-nodes", "-subj", "/CN=mx.example.com", "-keyout", "tls.key", "-out", "tls.csr", "-newkey", *P384)
+    openssl("x509", "-req", "-in", "tls.csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial", "-out", "tls.crt")
+    with open(d + "/tls.crt", "ab") as f, open(d + "/ca.crt", "rb") as ca_crt:
+        f.write(ca_crt.read())
+    return "[ssl]\ncert = %s/tls.crt\nkey = %s/tls.key\n" % (d, d)
+
+
+@test
+def uses_only_p384():
+    # the key exchange is over P-384: a client that offers only other curves gets no TLS
+    with Barid(mode="", tls=P384) as b:
+        for curve in "prime256v1", "X25519", "secp521r1":
+            try:
+                Client(b).starttls(curve=curve)
+            except ssl.SSLError:
+                continue
+            assert False, curve
+        Client(b).starttls(curve="secp384r1")
+    # and barid doesn't start with a key on another curve, not even the key of an intermediate certificate
+    b = Barid(mode="", tls=P256)
+    assert b.proc.wait(10) != 0
+    assert "uses a curve other than P-384" in b.output(), b.output()
+    for ca in P256, P384:
+        with tempfile.TemporaryDirectory(prefix="barid-ca-") as d:
+            b = Barid(mode="", conf=chain(d, ca))
+            if ca == P256:
+                assert b.proc.wait(10) != 0
+                assert "Can't use 1 of the certificates" in b.output(), b.output()
+                continue
+            with b:
+                Client(b).starttls()
 
 
 @test
