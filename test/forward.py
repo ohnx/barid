@@ -437,23 +437,20 @@ def many_at_once():
 
 
 @test
-def two_mails_at_a_time():
-    now, most = [], []
+def nobody_waits_for_anyone_else():
+    # the server only answers when all clients that there can be are waiting for it
+    everyone = threading.Barrier(16)
 
     def reply(line):
-        now.append(line)
-        most.append(len(now))
-        time.sleep(0.3)
-        now.pop()
-        return MAIL_OK
+        everyone.wait(20)
+        return RCPT_OK
 
-    up = Upstream(**{".": reply})
-    with Barid(up.port) as b:
-        clients = [Client(b) for _ in range(4)]
-        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    with Barid(Upstream(RCPT=reply).port, conf="[network]\nmax_connections_per_ip = 0\n") as b:
+        time.sleep(0.5)     # barid has to notice first that the connection from __enter__() is gone
+        clients = [Client(b) for _ in range(16)]
+        with concurrent.futures.ThreadPoolExecutor(16) as pool:
             for replies in pool.map(Client.mail, clients):
                 eq(replies, [RCPT_OK, MAIL_OK])
-    eq(max(most), 2)
 
 
 @test

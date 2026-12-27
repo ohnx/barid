@@ -25,22 +25,19 @@ on to the server set in [forward] while the client waits, and tells the client
 what that server answers. So that server decides which recipients exist and
 which mails it takes. If it is down or too slow, the client is told to try again
 later. There is no encryption and no login between the two, so keep them on the
-same computer or in a private network.
+same computer, or in a private network such as a VPN.
 
 To put barid in front of another mail server:
 
-- Give that server an SMTP listener that only barid can reach, e.g. on
-  127.0.0.1:2525, and leave port 25 of the public address to barid.
+- Give that server an SMTP listener that only barid can reach: on 127.0.0.1 if
+  both run on the same computer, or else on its address in the private network.
+  The MX record of the domain has to lead to barid, on port 25.
 - Make that listener accept the PROXY protocol (version 1) from the address that
-  barid connects from, e.g. 127.0.0.1. barid starts each connection with a PROXY
-  line, so that the server sees the address of the client.
+  barid connects from. barid starts each connection with a PROXY line, so that
+  the server sees the address of the client.
 - Set `mode = forward` in barid.ini, and the address of the listener in
   [forward]. If the server checks SPF itself, consider `enable_spf = false`:
   barid refuses all mail that doesn't pass.
-- Make sure that the server is started again when it stops, for example with
-  `Restart=always` in its systemd unit. It may need much more memory for a mail
-  than barid does, and a flood of big mails can use up what a small machine has.
-  No mail gets lost then: until it is back, clients are told to try again.
 
 test/forward.py tests this mode with a fake server. Fuzzing harnesses are in
 fuzz/ (see fuzz/README.md).
