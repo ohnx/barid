@@ -73,7 +73,7 @@ static int fail_writes;
 
 /* stdout, because the fuzzer is usually run with stderr closed (barid logs) */
 #define FAIL(...) do { \
-        printf("FUZZ CHECK FAILED: " __VA_ARGS__); \
+        printf("ERROR: fuzz check failed: " __VA_ARGS__); \
         printf("\n"); fflush(stdout); abort(); \
     } while (0)
 
@@ -221,6 +221,7 @@ static char *run(const char *data, size_t size, size_t chunk, size_t *len) {
     peer = sv[1];
     closed = 0;
     tls.off = tls.len = 0;
+    up_fd = -1;
 
     /* the same as server.c does */
     if (!(c = calloc(1, sizeof(*c)))) abort();

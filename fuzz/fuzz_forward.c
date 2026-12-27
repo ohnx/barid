@@ -52,7 +52,7 @@ static size_t sent_len, want_len;
 
 /* stdout, because the fuzzer is usually run with stderr closed (barid logs) */
 #define FAIL(...) do { \
-        printf("FUZZ CHECK FAILED: " __VA_ARGS__); \
+        printf("ERROR: fuzz check failed: " __VA_ARGS__); \
         printf("\n"); fflush(stdout); abort(); \
     } while (0)
 
