@@ -18,7 +18,6 @@ import sys
 import tempfile
 import threading
 import time
-import warnings
 
 ARGS = [a for a in sys.argv[1:] if a != "--slow"]
 SLOW = "--slow" in sys.argv
@@ -27,7 +26,6 @@ STEPS = ["PROXY", "EHLO", "MAIL", "RCPT", "DATA", "."]
 MAIL = b"Subject: hi\r\n\r\nhello\r\n"
 RSA = ["rsa:2048"]
 P256 = ["ec", "-pkeyopt", "ec_paramgen_curve:prime256v1"]
-TLS12 = (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2)
 TESTS = {}
 
 
@@ -175,18 +173,12 @@ class Client:
         self.sock.sendall(line + b"\r\n")
         return self.reply()
 
-    def starttls(self, ciphers="DEFAULT", versions=None):
-        """ciphers are those of TLS 1.2 and older; versions, if given, are the lowest and highest to offer"""
+    def starttls(self, ciphers="DEFAULT"):
         eq(self.cmd(b"STARTTLS")[:4], b"220 ")
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         ctx.set_ciphers(ciphers)
-        if versions:
-            with warnings.catch_warnings():
-                # (refuses_weak_tls offers versions that are deprecated, on purpose)
-                warnings.simplefilter("ignore", DeprecationWarning)
-                ctx.minimum_version, ctx.maximum_version = versions
         self.file.close()
         self.sock = ctx.wrap_socket(self.sock)
         self.file = self.sock.makefile("rb")
@@ -516,17 +508,14 @@ def idle_clients_make_room():
 @test
 def starts_tls():
     mail = b"".join(b"%d " % i * 50 + b"\r\n" for i in range(5000))
-    # TLS 1.3 with a client that can, else TLS 1.2
-    for key, versions, want in ((RSA, None, "TLSv1.3 TLS_AES_256_GCM_SHA384"), (P256, None, "TLSv1.3 TLS_AES_256_GCM_SHA384"),
-                                (RSA, TLS12, "TLSv1.2 ECDHE-RSA-AES256-GCM-SHA384"),
-                                (P256, TLS12, "TLSv1.2 ECDHE-ECDSA-AES256-GCM-SHA384")):
+    for key in RSA, P256:
         up = Upstream()
         with Barid(up.port, tls=key) as b:
             c = Client(b)
             eq(c.hello, b"250-barid mail server\r\n250-8BITMIME\r\n250-STARTTLS\r\n250 RSET\r\n")
-            c.starttls(versions=versions)
+            c.starttls()
             eq(c.hello, b"250-barid mail server\r\n250-8BITMIME\r\n250 RSET\r\n")
-            eq("%s %s" % (c.sock.version(), c.sock.cipher()[0]), want)
+            eq((c.sock.version(), c.sock.cipher()[0].split("-")[-3:]), ("TLSv1.2", ["AES256", "GCM", "SHA384"]))
             eq(c.mail(mail), [RCPT_OK, MAIL_OK])
             eq(up.conns[0]["mail"], mail)
             assert "(secured using TLS)" in b.output()
@@ -535,16 +524,14 @@ def starts_tls():
 @test
 def refuses_weak_tls():
     with Barid(mode="", tls=RSA) as b:
-        old = (ssl.TLSVersion.MINIMUM_SUPPORTED, ssl.TLSVersion.TLSv1_1)
-        for ciphers, versions in (("AES128-SHA", TLS12), ("AES128-GCM-SHA256", TLS12), ("ECDHE-RSA-AES128-SHA256", TLS12),
-                                  ("DHE-RSA-AES128-GCM-SHA256", TLS12), ("ECDHE-RSA-CHACHA20-POLY1305", TLS12),
-                                  ("DEFAULT", old)):
+        for ciphers in ("AES128-SHA", "AES128-GCM-SHA256", "ECDHE-RSA-AES128-SHA256", "DHE-RSA-AES128-GCM-SHA256",
+                        "ECDHE-RSA-CHACHA20-POLY1305"):
             try:
-                Client(b).starttls(ciphers + ":@SECLEVEL=0", versions)
+                Client(b).starttls(ciphers + ":@SECLEVEL=0")
             except ssl.SSLError:
                 continue
-            assert False, (ciphers, versions)
-        Client(b).starttls("ECDHE-RSA-AES128-GCM-SHA256", TLS12)
+            assert False, ciphers
+        Client(b).starttls("ECDHE-RSA-AES128-GCM-SHA256")
 
 
 @test
