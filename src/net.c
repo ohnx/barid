@@ -179,7 +179,7 @@ int net_init_ssl(const char *ssl_cert, const char *ssl_key) {
     }
 
     /* (dist/barid_tls_config.h leaves nothing to choose here but TLS 1.2, P-384
-     * and a few safe cipher suites) */
+     * and AES-256-GCM) */
     if (mbedtls_ssl_config_defaults(&ssl_conf, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM,
                                     MBEDTLS_SSL_PRESET_DEFAULT) ||
         mbedtls_ssl_conf_own_cert(&ssl_conf, &srvcert, &pkey)) {

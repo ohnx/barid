@@ -527,15 +527,17 @@ def starts_tls():
 
 @test
 def refuses_weak_tls():
-    with Barid(mode="", tls=RSA) as b:
-        for ciphers in ("AES128-SHA", "AES128-GCM-SHA256", "ECDHE-RSA-AES128-SHA256", "DHE-RSA-AES128-GCM-SHA256",
-                        "ECDHE-RSA-CHACHA20-POLY1305"):
-            try:
-                Client(b).starttls(ciphers + ":@SECLEVEL=0")
-            except ssl.SSLError:
-                continue
-            assert False, ciphers
-        Client(b).starttls("ECDHE-RSA-AES128-GCM-SHA256")
+    for key, auth in (RSA, "RSA"), (P384, "ECDSA"):
+        with Barid(mode="", tls=key) as b:
+            for ciphers in ("AES128-SHA", "AES128-GCM-SHA256", "DHE-RSA-AES128-GCM-SHA256",
+                            "ECDHE-%s-AES128-SHA256" % auth, "ECDHE-%s-CHACHA20-POLY1305" % auth,
+                            "ECDHE-%s-AES128-GCM-SHA256" % auth):
+                try:
+                    Client(b).starttls(ciphers + ":@SECLEVEL=0")
+                except ssl.SSLError:
+                    continue
+                assert False, ciphers
+            Client(b).starttls("ECDHE-%s-AES256-GCM-SHA384" % auth)
 
 
 def chain(d, ca):
