@@ -122,11 +122,8 @@ static int server_conf(void *c, const char *s, const char *k, const char *v) {
 
         /* configure SSL if both key and cert specified */
         if (sconf->ssl_key && sconf->ssl_cert) {
-            if (net_init_ssl(sconf->ssl_cert, sconf->ssl_key)) {
-                logger_log(WARN, "SSL disabled due to configuration error");
-            } else {
-                sconf->ssl_enabled = 1;
-            }
+            if (net_init_ssl(sconf->ssl_cert, sconf->ssl_key)) conf_fatal = 1;
+            else sconf->ssl_enabled = 1;
             free(sconf->ssl_key);
             free(sconf->ssl_cert);
             sconf->ssl_key = NULL;
@@ -255,6 +252,11 @@ int main(int argc, char **argv) {
         return -__LINE__;
     } else if (i > 0) {
         logger_log(ERR, "Syntax error on line %d of the configuration file", i);
+        conf_fatal = 1;
+    }
+    if (config->ssl_cert || config->ssl_key) {
+        /* (server_conf() is done with both once it has them) */
+        logger_log(ERR, "[ssl] needs both a cert and a key");
         conf_fatal = 1;
     }
     if (config->delivery_mode == DELIVER_FORWARD) {

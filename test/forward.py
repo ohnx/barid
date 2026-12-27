@@ -527,7 +527,8 @@ def settings():
                        ("mode = forward", "[forward]\nport = 25\n"), ("mode = forward", good.replace("25", "0")),
                        ("mode = forward", good.replace("25", "65536")), ("mode = forward", good.replace("25", "smtp")),
                        ("mode = forward", good.replace("127.0.0.1", "")), ("mode = forward", good + "tls = true\n"),
-                       ("mode = foward", good)):
+                       ("mode = foward", good), ("", "[ssl]\ncert = barid.ini\nkey = barid.ini\n"),
+                       ("", "[ssl]\ncert = barid.ini\n")):
         b = Barid(mode=mode, conf=conf)
         assert b.proc.wait(10) != 0
         assert "Not starting because of configuration errors" in b.output()
