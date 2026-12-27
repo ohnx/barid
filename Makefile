@@ -6,8 +6,8 @@ CFLAGS+=$(INCLUDES) -Wall -Werror -Wextra -std=c99 -pedantic -D_DEFAULT_SOURCE -
 # hardening for the server build, and the libraries in it (make HARDEN=
 # HARDEN_LD= to turn it off). the sections are there to leave out all functions
 # that nothing calls
-HARDEN?=-O2 -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -ffunction-sections -fdata-sections
-HARDEN_LD?=-Wl,-z,relro -Wl,-z,now -Wl,--gc-sections
+HARDEN?=-O2 -fPIE -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -ffunction-sections -fdata-sections
+HARDEN_LD?=-pie -Wl,-z,relro -Wl,-z,now -Wl,--gc-sections
 # (not changed by make debug: the libraries stay when barid gets built again)
 HARDEN_LIBS:=$(HARDEN)
 
@@ -48,11 +48,13 @@ dist/libmbedtls.a: $(MBED_CONFIG) | objs/submodules
 # only the library: the bundled tools don't link against glibc >= 2.34.
 # git doesn't keep timestamps, so first make the generated autotools files
 # newer than their sources, or make tries to rerun automake. libspf2's
-# config/depcomp is a symlink into an automake install, so don't use it.
+# config/depcomp is a symlink into an automake install, so don't use it. (but
+# then nothing notices that a header or the flags have changed: always start over)
 dist/libspf2.a: | objs/submodules
 	cd dist/libspf2; touch aclocal.m4; touch configure; touch config.h.in; \
 		find . -name Makefile.in -exec touch {} +
 	cd dist/libspf2; ./configure --disable-dependency-tracking CFLAGS="-g $(HARDEN_LIBS)"
+	$(MAKE) -C dist/libspf2/src clean
 	$(MAKE) -C dist/libspf2/src/libreplace
 	$(MAKE) -C dist/libspf2/src/libspf2
 	cp dist/libspf2/src/libspf2/.libs/libspf2.a dist/
