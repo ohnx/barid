@@ -1,18 +1,18 @@
 /* this file is in charge of abstracting network i/o in case of SSL */
 /* calloc() */
 #include <stdlib.h>
-/* write(), read() */
+/* strerror() */
+#include <string.h>
+/* errno */
+#include <errno.h>
+/* write(), read(), access() */
 #include <unistd.h>
 /* inet_ntop() */
 #include <arpa/inet.h>
 /* all the stuff for mbed TLS */
-#include "mbedtls/net_sockets.h"
 #include "mbedtls/ssl.h"
-#include "mbedtls/entropy.h"
-#include "mbedtls/ctr_drbg.h"
-#include "mbedtls/certs.h"
-#include "mbedtls/x509.h"
-#include "mbedtls/error.h"
+/* psa_crypto_init() */
+#include "psa/crypto.h"
 /* struct client, global vars */
 #include "common.h"
 /* function defs and stuff */
@@ -20,14 +20,25 @@
 /* logger */
 #include "logger.h"
 
-#include <stdio.h>
-
-static mbedtls_entropy_context entropy;
-static mbedtls_ctr_drbg_context ctr_drbg;
 static mbedtls_ssl_config ssl_conf;
 static mbedtls_x509_crt srvcert;
 static mbedtls_pk_context pkey;
 static char ssl_init = 0;
+
+/* mbed TLS reads from and writes to the client through these two */
+static int net_recv(void *cfd, unsigned char *buf, size_t len) {
+    int r = read(*(int *)cfd, buf, len);
+
+    if (r >= 0) return r;
+    return errno == EAGAIN || errno == EINTR ? MBEDTLS_ERR_SSL_WANT_READ : MBEDTLS_ERR_SSL_CONN_EOF;
+}
+
+static int net_send(void *cfd, const unsigned char *buf, size_t len) {
+    int r = write(*(int *)cfd, buf, len);
+
+    if (r >= 0) return r;
+    return errno == EAGAIN || errno == EINTR ? MBEDTLS_ERR_SSL_WANT_WRITE : MBEDTLS_ERR_SSL_CONN_EOF;
+}
 
 /* write an address (or the IPv4 address mapped into it) as text in out, which
  * holds INET6_ADDRSTRLEN bytes */
@@ -75,7 +86,7 @@ int net_sssl(struct client *client) {
 
     /* get context ready */
     if (mbedtls_ssl_setup(client->ssl, &ssl_conf)) return -3;
-    mbedtls_ssl_set_bio(client->ssl, &(client->cfd), mbedtls_net_send, mbedtls_net_recv, NULL);
+    mbedtls_ssl_set_bio(client->ssl, &(client->cfd), net_send, net_recv, NULL);
 
     /* set the correct state */
     client->state = S_SSL_HS;
@@ -107,9 +118,7 @@ hs_step:
 int net_close(struct client *client) {
     if (client->ssl) {
         /* send close notify if required */
-        if (client->ret > 0
-            || client->ret == MBEDTLS_ERR_NET_CONN_RESET
-            || client->ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
+        if (client->ret > 0 || client->ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
             mbedtls_ssl_close_notify(client->ssl);
 
         /* free context data and stuff */
@@ -124,59 +133,42 @@ int net_close(struct client *client) {
     return close(client->cfd);
 }
 
+/* log why the certificate or key can't be used. returns -1 */
+static int net_bad_file(const char *file, const char *what, int r) {
+    if (access(file, R_OK)) logger_log(ERR, "Can't read the %s `%s`: %s", what, file, strerror(errno));
+    else logger_log(ERR, "Can't use the %s `%s` (mbed TLS error %d), see barid.sample.ini", what, file, r);
+    return -1;
+}
+
 int net_init_ssl(const char *ssl_cert, const char *ssl_key) {
     int r;
-    char err_buf[256];
 
     /* initialize all the variables */
     mbedtls_x509_crt_init(&srvcert);
     mbedtls_pk_init(&pkey);
     mbedtls_ssl_config_init(&ssl_conf);
-    mbedtls_ctr_drbg_init(&ctr_drbg);
-    mbedtls_entropy_init(&entropy);
 
-    /* parse the certificates */
-    r = mbedtls_x509_crt_parse_file(&srvcert, ssl_cert);
-    if (r) {
-        mbedtls_strerror(r, err_buf, sizeof(err_buf));
-        logger_log(ERR, "Failed to parse certificate file `%s`: %s", ssl_cert, err_buf); return r;
+    /* the cryptography, and its random number generator */
+    if (psa_crypto_init()) {
+        logger_log(ERR, "Failed to set up cryptography");
+        return -1;
     }
 
-    /* parse the private key */
-    r = mbedtls_pk_parse_keyfile(&pkey, ssl_key, NULL);
-    if (r) {
-        mbedtls_strerror(r, err_buf, sizeof(err_buf));
-        logger_log(ERR, "Failed to parse private key file `%s`: %s", ssl_key, err_buf); return r;
+    /* the certificates and the private key */
+    if ((r = mbedtls_x509_crt_parse_file(&srvcert, ssl_cert))) return net_bad_file(ssl_cert, "certificate", r);
+    if ((r = mbedtls_pk_parse_keyfile(&pkey, ssl_key, NULL))) return net_bad_file(ssl_key, "private key", r);
+    if (mbedtls_pk_check_pair(&srvcert.pk, &pkey)) {
+        logger_log(ERR, "The private key `%s` doesn't belong to the certificate `%s`", ssl_key, ssl_cert);
+        return -1;
     }
 
-    /* seed the RNG */
-    r = mbedtls_ctr_drbg_seed(&ctr_drbg, mbedtls_entropy_func, &entropy, (const unsigned char *)MAILVER, sizeof(MAILVER));
-    if (r) {
-        mbedtls_strerror(r, err_buf, sizeof(err_buf));
-        logger_log(ERR, "Failed to seed random number generator: %s", err_buf); return r;
-    }
-
-    /* set up SSL configuration */
-    r = mbedtls_ssl_config_defaults(&ssl_conf,
-                    MBEDTLS_SSL_IS_SERVER,
-                    MBEDTLS_SSL_TRANSPORT_STREAM,
-                    MBEDTLS_SSL_PRESET_DEFAULT);
-    if (r) {
-        mbedtls_strerror(r, err_buf, sizeof(err_buf));
-        logger_log(ERR, "Failed to configure SSL: %s", err_buf); return r;
-    }
-
-    /* set up rng to use the entropy source ctr_drbg */
-    mbedtls_ssl_conf_rng(&ssl_conf, mbedtls_ctr_drbg_random, &ctr_drbg);
-
-    /* TLS 1.0 and 1.1 are deprecated (RFC 8996) */
-    mbedtls_ssl_conf_min_version(&ssl_conf, MBEDTLS_SSL_MAJOR_VERSION_3, MBEDTLS_SSL_MINOR_VERSION_3);
-
-    /* configure own certificate */
-    r = mbedtls_ssl_conf_own_cert(&ssl_conf, &srvcert, &pkey);
-    if (r) {
-        mbedtls_strerror(r, err_buf, sizeof(err_buf));
-        logger_log(ERR, "Failed to set own certificate: %s", err_buf); return r;
+    /* (dist/barid_tls_config.h leaves nothing to choose here but TLS 1.2 and a
+     * few safe cipher suites) */
+    if (mbedtls_ssl_config_defaults(&ssl_conf, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM,
+                                    MBEDTLS_SSL_PRESET_DEFAULT) ||
+        mbedtls_ssl_conf_own_cert(&ssl_conf, &srvcert, &pkey)) {
+        logger_log(ERR, "Failed to configure SSL");
+        return -1;
     }
 
     ssl_init = 1;

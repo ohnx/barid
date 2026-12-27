@@ -1,15 +1,20 @@
 # libspf2's headers have an extra ';' that -pedantic rejects; -isystem keeps
 # that from failing the build
-INCLUDES+=-Iinclude/ -Idist/mbedtls/include -Idist/inih -isystem dist/libspf2/src/include
-LIBS=-lpthread -Ldist/ -lmbedtls -lmbedcrypto -lmbedx509 -linih -lspf2 -l:libresolv.a
+INCLUDES+=-Iinclude/ $(MBED_INCLUDES) -Idist/inih -isystem dist/libspf2/src/include
+LIBS=-lpthread -Ldist/ -lmbedtls -linih -lspf2 -l:libresolv.a
 CFLAGS+=$(INCLUDES) -Wall -Werror -Wextra -std=c99 -pedantic -D_DEFAULT_SOURCE -D_GNU_SOURCE
-# hardening for the server build (make HARDEN= HARDEN_LD= to turn it off)
-HARDEN?=-O2 -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2
-HARDEN_LD?=-Wl,-z,relro -Wl,-z,now
+# hardening for the server build, and the libraries in it (make HARDEN=
+# HARDEN_LD= to turn it off). the sections are there to leave out all functions
+# that nothing calls
+HARDEN?=-O2 -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -ffunction-sections -fdata-sections
+HARDEN_LD?=-Wl,-z,relro -Wl,-z,now -Wl,--gc-sections
+# (not changed by make debug: the libraries stay when barid gets built again)
+HARDEN_LIBS:=$(HARDEN)
 
 OBJ=objs/server.o objs/logger.o objs/networker.o objs/serworker.o objs/net.o
 OBJ+=objs/smtp.o objs/mail.o objs/mail_serialize.o objs/spfcheck.o objs/forward.o
 OUTPUT=barid
+DIST=dist/libmbedtls.a dist/libspf2.a dist/libinih.a
 
 default: $(OUTPUT)
 
@@ -17,39 +22,52 @@ default: $(OUTPUT)
 #                                SOURCES STUFF                                 #
 ################################################################################
 
-# the network workers share the TLS key, so mbed TLS needs its locks. nothing
-# locks the table that it would otherwise keep with an EC key to go faster
-dist/libmbedtls.a:
+# once for all of the libraries, which make -j builds at the same time
+MBED_CONFIG=dist/barid_tls_config.h dist/barid_crypto_config.h
+objs/submodules: .gitmodules $(MBED_CONFIG)
 	-@git submodule update --init --recursive
-	cd dist/mbedtls; scripts/config.pl set MBEDTLS_THREADING_C; scripts/config.pl set MBEDTLS_THREADING_PTHREAD; \
-		scripts/config.pl set MBEDTLS_ECP_FIXED_POINT_OPTIM 0
-	$(MAKE) lib -C dist/mbedtls
-	cp dist/mbedtls/library/*.a dist/
+	@mkdir -p objs/ && touch $@
+
+# compiled here rather than with cmake, and only what barid needs (that is up to
+# the two config files). a few of its source files have to be generated first,
+# which takes perl, and python3 with jinja2 and jsonschema
+MBED_CRYPTO=dist/mbedtls/tf-psa-crypto
+MBED_DIRS=dist/mbedtls/library $(addprefix $(MBED_CRYPTO)/,core drivers/builtin/src extras platform utilities)
+MBED_INCLUDES=$(addprefix -I,dist dist/mbedtls/include $(MBED_CRYPTO)/include $(MBED_CRYPTO)/drivers/builtin/include) \
+	-DMBEDTLS_CONFIG_FILE='"barid_tls_config.h"' -DTF_PSA_CRYPTO_CONFIG_FILE='"barid_crypto_config.h"'
+
+dist/libmbedtls.a: $(MBED_CONFIG) | objs/submodules
+	cd dist/mbedtls && python3 framework/scripts/make_generated_files.py
+	cd $(MBED_CRYPTO) && python3 framework/scripts/make_generated_files.py
+	rm -rf objs/mbedtls && mkdir -p objs/mbedtls
+	cd objs/mbedtls && $(CC) -c $(HARDEN_LIBS) $(patsubst %,../../%/*.c,$(MBED_DIRS)) \
+		$(patsubst -I%,-I../../%,$(MBED_INCLUDES) $(addprefix -I,$(MBED_DIRS) $(MBED_CRYPTO)/dispatch))
+	rm -f $@
+	ar rcs $@ objs/mbedtls/*.o
 
 # only the library: the bundled tools don't link against glibc >= 2.34.
 # git doesn't keep timestamps, so first make the generated autotools files
 # newer than their sources, or make tries to rerun automake. libspf2's
 # config/depcomp is a symlink into an automake install, so don't use it.
-dist/libspf2.a:
-	-@git submodule update --init --recursive
+dist/libspf2.a: | objs/submodules
 	cd dist/libspf2; touch aclocal.m4; touch configure; touch config.h.in; \
 		find . -name Makefile.in -exec touch {} +
-	cd dist/libspf2; ./configure --disable-dependency-tracking
+	cd dist/libspf2; ./configure --disable-dependency-tracking CFLAGS="-g $(HARDEN_LIBS)"
 	$(MAKE) -C dist/libspf2/src/libreplace
 	$(MAKE) -C dist/libspf2/src/libspf2
 	cp dist/libspf2/src/libspf2/.libs/libspf2.a dist/
 
-dist/libinih.a:
-	-@git submodule update --init --recursive
-	cd dist/inih; $(CC) -c -o ini.o ini.c $(CFLAGS) $(EXTRA)
-	ar rcs dist/libinih.a dist/inih/ini.o
+dist/libinih.a: | objs/submodules
+	$(CC) -c -o objs/ini.o dist/inih/ini.c $(CFLAGS) $(HARDEN_LIBS) $(EXTRA)
+	ar rcs $@ objs/ini.o
 
-# every object depends on every header: struct layouts are shared
-objs/%.o: src/%.c $(wildcard include/*.h)
+# every object depends on every header: struct layouts are shared. (and on the
+# libraries, because their headers are there and up to date once they are)
+objs/%.o: src/%.c $(wildcard include/*.h) $(DIST)
 	@mkdir -p objs/
 	$(CC) -c -o $@ $< $(CFLAGS) $(HARDEN) $(EXTRA)
 
-$(OUTPUT): dist/libmbedtls.a dist/libspf2.a dist/libinih.a $(OBJ)
+$(OUTPUT): $(OBJ) $(DIST)
 	$(CC) $(OBJ) -o $@ $(LIBS) $(CFLAGS) $(HARDEN) $(HARDEN_LD)
 
 .PHONY: debug
@@ -75,11 +93,11 @@ fuzz/fuzz_smtp: FUZZ_WRAP+=mail_serialize_mbox net_sssl mbedtls_ssl_read mbedtls
 FUZZ_OBJ=$(patsubst objs/%.o,objs/fuzz/%.o,$(filter-out objs/server.o,$(OBJ)))
 SPF_SRC=$(filter-out %/spf_win32.c %/spf_dns_windns.c,$(wildcard dist/libspf2/src/libspf2/spf_*.c))
 
-objs/fuzz/%.o: src/%.c $(wildcard include/*.h)
+objs/fuzz/%.o: src/%.c $(wildcard include/*.h) $(DIST)
 	@mkdir -p objs/fuzz/
 	$(FUZZ_CC) -c -o $@ $< $(CFLAGS) $(FUZZ_FLAGS) $(FUZZ_LIMITS) -fsanitize=fuzzer-no-link
 
-fuzz/fuzz_smtp fuzz/fuzz_forward: %: %.c $(FUZZ_OBJ) dist/libmbedtls.a dist/libspf2.a dist/libinih.a
+fuzz/fuzz_smtp fuzz/fuzz_forward: %: %.c $(FUZZ_OBJ) $(DIST)
 	$(FUZZ_CC) -o $@ $< $(FUZZ_OBJ) $(CFLAGS) $(FUZZ_FLAGS) $(FUZZ_LIMITS) \
 		-fsanitize=fuzzer $(addprefix -Wl$(comma)--wrap=,$(FUZZ_WRAP)) $(LIBS)
 comma=,

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Tests for the delivery mode "forward", with a fake server to forward mails to.
+Tests for the delivery mode "forward", with a fake server to forward mails to,
+and for TLS (these need the command openssl, to make certificates).
 
     test/forward.py [--slow] [path to barid] [names of tests]
 
@@ -11,6 +12,7 @@ waiting for FORWARD_TIMEOUT_MAIL, only run with --slow.
 import concurrent.futures
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -22,6 +24,8 @@ SLOW = "--slow" in sys.argv
 BARID = os.path.abspath(ARGS[0] if ARGS else "barid")
 STEPS = ["PROXY", "EHLO", "MAIL", "RCPT", "DATA", "."]
 MAIL = b"Subject: hi\r\n\r\nhello\r\n"
+RSA = ["rsa:2048"]
+P256 = ["ec", "-pkeyopt", "ec_paramgen_curve:prime256v1"]
 TESTS = {}
 
 
@@ -103,7 +107,7 @@ def reserve_port():
 
 
 class Barid:
-    def __init__(self, forward_to=None, mode="mode = forward", conf="", stores=()):
+    def __init__(self, forward_to=None, mode="mode = forward", conf="", stores=(), tls=None):
         self.stores = stores
         self.tmp = tempfile.TemporaryDirectory(prefix="barid-")
         self.dir = self.tmp.name
@@ -115,6 +119,10 @@ class Barid:
             if forward_to:
                 f.write("[forward]\nhost = 127.0.0.1\nport = %d\n" % forward_to)
             f.write(conf)
+            if tls:
+                f.write("[ssl]\ncert = tls.crt\nkey = tls.key\n")
+                subprocess.run(["openssl", "req", "-x509", "-nodes", "-subj", "/CN=mx.example.com", "-out", "tls.crt",
+                                "-keyout", "tls.key", "-newkey"] + tls, cwd=self.dir, check=True, capture_output=True)
         self.log = open(self.dir + "/log", "w+")
         self.proc = subprocess.Popen([BARID, "barid.ini"], cwd=self.dir, stderr=self.log)
 
@@ -135,13 +143,14 @@ class Barid:
         stopped = self.proc.poll()
         self.proc.kill()
         self.proc.wait()
-        files = set(os.listdir(self.dir)) - {"barid.ini", "log"}
+        files = set(os.listdir(self.dir)) - {"barid.ini", "log", "tls.crt", "tls.key"}
         output = self.output()
         self.log.close()
         self.tmp.cleanup()
         self.reserved.close()
         if kind is None:
             assert stopped is None, "barid stopped: " + output
+            assert "Sanitizer" not in output and "runtime error" not in output, output
             assert files == set(self.stores), "files stored: %s" % files
 
 
@@ -163,6 +172,17 @@ class Client:
     def cmd(self, line):
         self.sock.sendall(line + b"\r\n")
         return self.reply()
+
+    def starttls(self, ciphers="DEFAULT"):
+        eq(self.cmd(b"STARTTLS")[:4], b"220 ")
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.set_ciphers(ciphers)
+        self.file.close()
+        self.sock = ctx.wrap_socket(self.sock)
+        self.file = self.sock.makefile("rb")
+        self.hello = self.cmd(b"EHLO client.example")
 
     def mail(self, mail=MAIL, sender=b"<a@b.example>", rcpts=(b"<c@example.com>",)):
         """returns the reply to each recipient, and to the mail"""
@@ -469,6 +489,35 @@ def idle_clients_make_room():
         assert time.time() - start > 9, "there was room too early"
         eq(idle.sock.recv(1), b"")
         eq(active.cmd(b"NOOP")[:4], b"250 ")
+
+
+@test
+def starts_tls():
+    mail = b"".join(b"%d " % i * 50 + b"\r\n" for i in range(5000))
+    for key in RSA, P256:
+        up = Upstream()
+        with Barid(up.port, tls=key) as b:
+            c = Client(b)
+            eq(c.hello, b"250-barid mail server\r\n250-8BITMIME\r\n250-STARTTLS\r\n250 RSET\r\n")
+            c.starttls()
+            eq(c.hello, b"250-barid mail server\r\n250-8BITMIME\r\n250 RSET\r\n")
+            eq((c.sock.version(), c.sock.cipher()[0].split("-")[-3:]), ("TLSv1.2", ["AES256", "GCM", "SHA384"]))
+            eq(c.mail(mail), [RCPT_OK, MAIL_OK])
+            eq(up.conns[0]["mail"], mail)
+            assert "(secured using TLS)" in b.output()
+
+
+@test
+def refuses_weak_tls():
+    with Barid(mode="", tls=RSA) as b:
+        for ciphers in ("AES128-SHA", "AES128-GCM-SHA256", "ECDHE-RSA-AES128-SHA256", "DHE-RSA-AES128-GCM-SHA256",
+                        "ECDHE-RSA-CHACHA20-POLY1305"):
+            try:
+                Client(b).starttls(ciphers + ":@SECLEVEL=0")
+            except ssl.SSLError:
+                continue
+            assert False, ciphers
+        Client(b).starttls("ECDHE-RSA-AES128-GCM-SHA256")
 
 
 @test

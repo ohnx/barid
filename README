@@ -14,6 +14,11 @@ checking SPF records to verify senders, and is 100% IPv6-compatible. barid
 stores received mails in the Mbox format, or passes them on to a mail server
 behind it. Other methods are planned for in the future(tm).
 
+To build it, run `make` in a git clone. That also gets and builds the libraries
+that barid uses, and needs git, a C compiler, perl, and Python 3 with jinja2 and
+jsonschema (on Debian and Ubuntu: git build-essential python3-jinja2
+python3-jsonschema).
+
 Mailboxes are written to files in the directory barid is started in, named
 after the recipient's account (the part of the address before any '+', which
 must be 1-64 letters, digits, '.', '_' or '-' and start with a letter or
@@ -39,5 +44,10 @@ To put barid in front of another mail server:
   [forward]. If the server checks SPF itself, consider `enable_spf = false`:
   barid refuses all mail that doesn't pass.
 
-test/forward.py tests this mode with a fake server. Fuzzing harnesses are in
-fuzz/ (see fuzz/README.md).
+STARTTLS needs a certificate (see [ssl] in barid.ini). barid speaks TLS 1.2, only
+with the cipher suites that are still considered safe, and compiles nothing else
+of mbed TLS (see dist/barid_tls_config.h). Clients that know none of them, which
+are very old, can't use STARTTLS.
+
+test/forward.py tests forwarding with a fake server, and TLS. Fuzzing harnesses
+are in fuzz/ (see fuzz/README.md).

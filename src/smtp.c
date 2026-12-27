@@ -1,4 +1,6 @@
 /* this file deals with all of the SMTP protocol stuff outside of the parsing */
+/* calloc() */
+#include <stdlib.h>
 /* strlen() */
 #include <string.h>
 
