@@ -25,12 +25,21 @@ static mbedtls_x509_crt srvcert;
 static mbedtls_pk_context pkey;
 static char ssl_init = 0;
 
+/* what mbed TLS may still read for the client that this worker is serving */
+static __thread int budget;
+
 /* mbed TLS reads from and writes to the client through these two */
 static int net_recv(void *cfd, unsigned char *buf, size_t len) {
-    int r = read(*(int *)cfd, buf, len);
+    int r;
 
-    if (r >= 0) return r;
-    return errno == EAGAIN || errno == EINTR ? MBEDTLS_ERR_SSL_WANT_READ : MBEDTLS_ERR_SSL_CONN_EOF;
+    /* after a while it is the turn of the other clients. (epoll knows that there
+     * is more to read here, so this one gets another turn as well) */
+    if (budget <= 0) return MBEDTLS_ERR_SSL_WANT_READ;
+
+    if ((r = read(*(int *)cfd, buf, len)) < 0)
+        return errno == EAGAIN || errno == EINTR ? MBEDTLS_ERR_SSL_WANT_READ : MBEDTLS_ERR_SSL_CONN_EOF;
+    budget -= r;
+    return r;
 }
 
 static int net_send(void *cfd, const unsigned char *buf, size_t len) {
@@ -51,6 +60,7 @@ void net_ntop(const struct in6_addr *addr, char *out) {
 int net_rx(struct client *client) {
     if (!(client->ssl))
         return client->ret = read(client->cfd, client->buf + client->bio, LARGEBUF - client->bio - 1);
+    budget = MBEDTLS_SSL_IN_CONTENT_LEN;
     return client->ret = mbedtls_ssl_read(client->ssl, (unsigned char *)(client->buf + client->bio), LARGEBUF - client->bio - 1);
 }
 
@@ -93,6 +103,7 @@ int net_sssl(struct client *client) {
 
 hs_step:
     /* perform SSL handshake */
+    budget = MBEDTLS_SSL_IN_CONTENT_LEN;
     client->ret = mbedtls_ssl_handshake(client->ssl);
 
     switch (client->ret) {
