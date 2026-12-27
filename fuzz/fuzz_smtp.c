@@ -495,11 +495,14 @@ int LLVMFuzzerInitialize(int *argc, char ***argv) {
 
 int LLVMFuzzerTestOneInput(const uint8_t *in, size_t size) {
     static const size_t chunks[8] = {0, 1, 2, 3, 7, 64, 1000, 4096};
-    const char *data = (const char *)in;
-    char *a, *b;
+    const char *data;
+    char *copy, *a, *b;
     size_t alen, blen;
     int flags = 0;
 
+    /* (with NULs at the end, for comparisons with something longer) */
+    if (!(data = copy = calloc(1, size + 16))) abort();
+    memcpy(copy, in, size);
     if (size >= 2 && *data == '!') {
         flags = in[1];
         data += 2;
@@ -520,5 +523,6 @@ int LLVMFuzzerTestOneInput(const uint8_t *in, size_t size) {
     if (alen != blen || memcmp(a, b, alen)) FAIL("the result depends on how the input is split up");
     free(a);
     free(b);
+    free(copy);
     return 0;
 }
