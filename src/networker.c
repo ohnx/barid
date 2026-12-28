@@ -172,7 +172,7 @@ static enum nw_result networker_process(struct networker *self, struct client *c
 
     if (client->state == S_BRANDNEW) {
         /* brand new connection */
-        smtp_handlecode(client, 220);
+        if (smtp_handlecode(client, 220)) goto client_cleanup;
 
         /* update stage */
         client->state = S_HELO;
