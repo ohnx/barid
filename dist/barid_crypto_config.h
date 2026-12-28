@@ -1,12 +1,14 @@
 /* what barid uses of mbed TLS's cryptography: see barid_tls_config.h */
 
-/* the cipher suites, with key exchange over P-384 (see barid_tls_config.h) */
+/* the cipher suites, with key exchange over P-384 or X25519 (see
+ * barid_tls_config.h) */
 #define PSA_WANT_ALG_ECDH 1
 #define PSA_WANT_ALG_GCM 1
 #define PSA_WANT_ALG_TLS12_PRF 1
 #define PSA_WANT_ALG_TLS12_PSK_TO_MS 1
 #define PSA_WANT_KEY_TYPE_AES 1
 #define PSA_WANT_ECC_SECP_R1_384 1
+#define PSA_WANT_ECC_MONTGOMERY_255 1
 #define PSA_WANT_KEY_TYPE_ECC_KEY_PAIR_GENERATE 1
 
 /* signing with the server's key, which can be RSA or P-384 */
@@ -40,8 +42,8 @@
 #define MBEDTLS_CTR_DRBG_C
 #define MBEDTLS_PSA_KEY_STORE_DYNAMIC
 
-/* the processor's instructions for AES, if it has any, and faster code for the
- * curve */
+/* the processor's instructions for AES, if it has any, and faster code for
+ * P-384 */
 #define MBEDTLS_HAVE_ASM
 #define MBEDTLS_AESNI_C
 #define MBEDTLS_AESCE_C

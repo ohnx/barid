@@ -124,12 +124,12 @@ class Barid:
                 f.write("[ssl]\ncert = tls.crt\nkey = tls.key\n")
                 subprocess.run(["openssl", "req", "-x509", "-nodes", "-subj", "/CN=mx.example.com", "-out", "tls.crt",
                                 "-keyout", "tls.key", "-newkey"] + tls, cwd=self.dir, check=True, capture_output=True)
-        self.log = open(self.dir + "/log", "w+")
-        self.proc = subprocess.Popen([BARID, "barid.ini"], cwd=self.dir, stderr=self.log)
+        with open(self.dir + "/log", "w") as log:
+            self.proc = subprocess.Popen([BARID, "barid.ini"], cwd=self.dir, stderr=log)
 
     def output(self):
-        self.log.seek(0)
-        return self.log.read()
+        with open(self.dir + "/log") as log:
+            return log.read()
 
     def __enter__(self):
         while True:
@@ -146,7 +146,6 @@ class Barid:
         self.proc.wait()
         files = set(os.listdir(self.dir)) - {"barid.ini", "log", "tls.crt", "tls.key"}
         output = self.output()
-        self.log.close()
         self.tmp.cleanup()
         self.reserved.close()
         if kind is None:
@@ -204,6 +203,13 @@ class Client:
 
 def eq(got, want):
     assert got == want, "got %r instead of %r" % (got, want)
+
+
+def wait_for(b, text):
+    start = time.time()
+    while text not in b.output():
+        assert time.time() - start < 10, "%r isn't in the log: %s" % (text, b.output())
+        time.sleep(0.05)
 
 
 TRY_AGAIN = b"451 TRY AGAIN LATER\r\n"
@@ -554,17 +560,52 @@ def chain(d, ca):
 
 
 @test
-def uses_only_p384():
-    # the key exchange is over P-384: a client that offers only other curves gets no TLS
-    with Barid(mode="", tls=P384) as b:
-        for curve in "prime256v1", "X25519", "secp521r1":
-            try:
-                Client(b).starttls(curve=curve)
-            except ssl.SSLError:
-                continue
-            assert False, curve
-        Client(b).starttls(curve="secp384r1")
-    # and barid doesn't start with a key on another curve, not even the key of an intermediate certificate
+def prefers_p384():
+    # the key exchange is over P-384, or over X25519 with a client that doesn't have P-384
+    with Barid(mode="", tls=RSA) as b:
+        for curves, bits in ("X25519:P-256:P-384", 384), ("P-256:X25519", 253), ("P-256:P-521", 0):
+            out = subprocess.run(["openssl", "s_client", "-starttls", "smtp", "-tls1_2", "-groups", curves,
+                                  "-connect", "127.0.0.1:%d" % b.port], stdin=subprocess.DEVNULL, capture_output=True)
+            assert (b"%d bits" % bits if bits else b"no peer certificate available") in out.stdout, (curves, out)
+        Client(b).starttls(curve="X25519")
+
+
+@test
+def logs_who_gets_no_tls():
+    with Barid(mode="", tls=RSA) as b:
+        c = Client(b, b"EHLO fine.example")
+        c.starttls()
+        c.close()
+        try:
+            Client(b, b"EHLO old.example").starttls("AES128-SHA:@SECLEVEL=0")
+        except ssl.SSLError:
+            pass
+        wait_for(b, "No TLS with 127.0.0.1 (EHLO old.example): it offered nothing that barid supports")
+        c = Client(b, b"EHLO gone.example")
+        eq(c.cmd(b"STARTTLS")[:4], b"220 ")
+        c.close()
+        wait_for(b, "No TLS with 127.0.0.1 (EHLO gone.example): it hung up")
+        # this one doesn't know who signed the certificate, says so, and is gone right away
+        c = Client(b, b"EHLO strict.example")
+        eq(c.cmd(b"STARTTLS")[:4], b"220 ")
+        hello = ssl.MemoryBIO()
+        try:
+            ssl.create_default_context().wrap_bio(ssl.MemoryBIO(), hello, server_hostname="mx.example.com").do_handshake()
+        except ssl.SSLWantReadError:
+            pass
+        c.sock.sendall(hello.read())
+        answer = b""
+        while not answer.endswith(b"\x0e\0\0\0"):     # ServerHelloDone
+            answer += c.sock.recv(65536)
+        c.sock.sendall(b"\x15\3\3\0\2\2\x30")
+        c.close()
+        wait_for(b, "No TLS with 127.0.0.1 (EHLO strict.example): it gave up with TLS alert 48")
+        eq(b.output().count("No TLS"), 3)
+
+
+@test
+def refuses_p256_keys():
+    # barid doesn't start with one, not even if it is the key of an intermediate certificate
     b = Barid(mode="", tls=P256)
     assert b.proc.wait(10) != 0
     assert "uses a curve other than P-384" in b.output(), b.output()

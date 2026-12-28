@@ -25,6 +25,12 @@ static mbedtls_x509_crt srvcert;
 static mbedtls_pk_context pkey;
 static char ssl_init = 0;
 
+/* the curves for the key exchange: X25519 only if the client doesn't have P-384
+ * (see dist/barid_tls_config.h) */
+static const uint16_t curves[] = {
+    MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1, MBEDTLS_SSL_IANA_TLS_GROUP_X25519, MBEDTLS_SSL_IANA_TLS_GROUP_NONE
+};
+
 /* what mbed TLS may still read for the client that this worker is serving */
 static __thread int budget;
 
@@ -77,6 +83,26 @@ int net_tx(struct client *client, unsigned char *buf, size_t bufsz) {
     return client->ret = mbedtls_ssl_write(client->ssl, (unsigned char *)buf, bufsz);
 }
 
+/* log why a client that asked for TLS doesn't get it. some of them then send their
+ * mail unencrypted, but others don't send it at all */
+static void net_log_failure(struct client *client) {
+    char ip[INET6_ADDRSTRLEN], other[40];
+    const char *why = other;
+
+    switch (client->ret) {
+    case MBEDTLS_ERR_SSL_BAD_PROTOCOL_VERSION: why = "it doesn't have TLS 1.2"; break;
+    case MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE: why = "it offered nothing that barid supports"; break;
+    case MBEDTLS_ERR_SSL_CONN_EOF: why = "it hung up, or took too long"; break;
+    case MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE:
+        snprintf(other, sizeof(other), "it gave up with TLS alert %d", mbedtls_ssl_get_fatal_alert(client->ssl));
+        break;
+    default: snprintf(other, sizeof(other), "mbed TLS error %d", client->ret);
+    }
+
+    net_ntop(&client->peer.sin6_addr, ip);
+    logger_log(WARN, "No TLS with %s (EHLO %s): %s", ip, client->mail->froms_v, why);
+}
+
 /* called in a thread context */
 /* initiate SSL handshake */
 int net_sssl(struct client *client) {
@@ -119,6 +145,7 @@ hs_step:
         break;
     default:
         /* some sort of error here */
+        net_log_failure(client);
         return -4;
     }
 
@@ -128,6 +155,10 @@ hs_step:
 /* called in a thread context */
 int net_close(struct client *client) {
     if (client->ssl) {
+        /* the client is gone in the middle of the handshake. if it said why, that
+         * is still waiting to be read (either way, this logs it) */
+        if (client->state == S_SSL_HS && client->ret == MBEDTLS_ERR_SSL_WANT_READ) net_sssl(client);
+
         /* send close notify if required */
         if (client->ret > 0 || client->ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
             mbedtls_ssl_close_notify(client->ssl);
@@ -178,14 +209,15 @@ int net_init_ssl(const char *ssl_cert, const char *ssl_key) {
         return -1;
     }
 
-    /* (dist/barid_tls_config.h leaves nothing to choose here but TLS 1.2, P-384
-     * and AES-256-GCM) */
+    /* (dist/barid_tls_config.h leaves nothing else to choose here but TLS 1.2 and
+     * AES-256-GCM) */
     if (mbedtls_ssl_config_defaults(&ssl_conf, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM,
                                     MBEDTLS_SSL_PRESET_DEFAULT) ||
         mbedtls_ssl_conf_own_cert(&ssl_conf, &srvcert, &pkey)) {
         logger_log(ERR, "Failed to configure SSL");
         return -1;
     }
+    mbedtls_ssl_conf_groups(&ssl_conf, curves);
 
     ssl_init = 1;
     return 0;

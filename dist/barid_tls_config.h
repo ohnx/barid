@@ -9,12 +9,15 @@
  * here, and is a lot more code. there is also no renegotiation, no session
  * resumption, no compression, no client certificates, etc.
  *
- * the 256-bit curves, P-256 and X25519, are left out on purpose: since late
- * 2026 they are suspected of being weaker than they were thought to be, and
- * P-384 is the curve of the NSA's CNSA suite. the TLS libraries that mail
- * servers use all offer P-384 as well. AES-128 is left out too, as CNSA asks:
- * nothing is known against it, but almost every client that has AES-128-GCM has
- * AES-256-GCM as well.
+ * the 256-bit curves, P-256 and X25519, are not used on purpose: since late 2026
+ * they are suspected of being weaker than they were thought to be, and P-384 is
+ * the curve of the NSA's CNSA suite. the TLS libraries that mail servers use all
+ * offer P-384 as well. X25519 is only there for the rare client that doesn't
+ * (see net.c), because the choice then isn't between X25519 and P-384, but
+ * between X25519 and a mail that comes unencrypted, or not at all.
+ *
+ * AES-128 is left out too, as CNSA asks: nothing is known against it, but almost
+ * every client that has AES-128-GCM has AES-256-GCM as well.
  */
 #define MBEDTLS_SSL_TLS_C
 #define MBEDTLS_SSL_SRV_C

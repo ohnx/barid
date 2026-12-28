@@ -45,9 +45,10 @@ To put barid in front of another mail server:
   barid refuses all mail that doesn't pass.
 
 STARTTLS needs a certificate with an RSA or P-384 key (see [ssl] in barid.ini).
-barid speaks TLS 1.2, only with AES-256-GCM and key exchange over P-384, and
-compiles nothing else of mbed TLS (see dist/barid_tls_config.h). A client that
-can't do these gets no STARTTLS; such clients are rare and mostly very old.
+barid speaks TLS 1.2, only with AES-256-GCM and key exchange over P-384 (or over
+X25519, if the client doesn't have P-384), and compiles nothing else of mbed TLS
+(see dist/barid_tls_config.h). A client that can't do these gets no STARTTLS,
+and barid logs its address; such clients are rare and mostly very old.
 
 test/forward.py tests forwarding with a fake server, and TLS. Fuzzing harnesses
 are in fuzz/ (see fuzz/README.md).
