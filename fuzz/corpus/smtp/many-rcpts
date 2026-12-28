@@ -1,0 +1,18 @@
+EHLO x
+MAIL FROM:<s@remote.example>
+RCPT TO:<user0-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com>
+RCPT TO:<user1-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com>
+RCPT TO:<user2-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com>
+RCPT TO:<user3-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com>
+RCPT TO:<user4-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com>
+RCPT TO:<user5-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com>
+RCPT TO:<user6-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com>
+RCPT TO:<user7-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com>
+RCPT TO:<user8-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com>
+RCPT TO:<user9-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com>
+RCPT TO:<user10-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com>
+RCPT TO:<user11-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com>
+DATA
+hi
+.
+QUIT

@@ -1,0 +1,5 @@
+user@fuzz.test
+unrelated=1|v=spf1 include:inc.fuzz.test mx:mail.%{d} exists:%{ir}.%{l}.%{d} -all|google-site=x
+
+2001:db8::7
+v=spf1 ip6:2001:db8::/32 -all

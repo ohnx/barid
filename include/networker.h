@@ -1,15 +1,14 @@
 #ifndef __NETWORKER_H_INC
 #define __NETWORKER_H_INC
 
+/* uint32_t */
+#include <stdint.h>
+
 /* struct barid_conf */
 #include "common.h"
 
-#ifndef USE_PTHREADS
-int networker_loop(void *z);
-#else
+/* pthread_t */
 #include <pthread.h>
-void *networker_loop(void *z);
-#endif
 
 /* verbs that this server supports */
 enum known_verbs {
@@ -27,14 +26,8 @@ enum known_verbs {
 
 /* handle for networkers */
 struct networker {
-#ifndef USE_PTHREADS
-    /* thread handle and stack */
-    int pid;
-    void *stack;
-#else
     /* thread handle */
     pthread_t thread;
-#endif
 
     /* main barid config */
     struct barid_conf *sconf;
@@ -45,5 +38,14 @@ struct networker {
     /* serialization fd */
     int pfd;
 };
+
+/* wait up to timeout ms (-1: forever) for something to happen to a client, and
+ * handle it. returns 0 if nothing did */
+int networker_step(struct networker *self, int timeout);
+void *networker_loop(void *z);
+void networker_rearm(int efd, struct client *client, uint32_t events);
+void networker_drop(struct client *client);
+int networker_track(struct client *client, int max_total, int max_per_ip);
+void networker_reap(int timeout, int max_total);
 
 #endif /* __NETWORKER_H_INC */

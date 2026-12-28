@@ -1,0 +1,5 @@
+a@sender.test
+v=spf1 include:%{i}._ip.%{h}._ehlo.%{d}.inc.fuzz.test exists:%{h2r}.fail.test -all
+
+192.0.2.7 mail.sender.test
+v=spf1 ip4:192.0.2.0/24 -all

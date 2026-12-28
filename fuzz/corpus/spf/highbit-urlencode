@@ -1,0 +1,4 @@
+füzz.test
+v=spf1 exists:%{D}.%{O}.x -all
+
+2001:db8::7

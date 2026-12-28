@@ -1,0 +1,4 @@
+
+v=spf1 mx:%{o} exists:%{l}.%{h}.fail.test ?all
+
+2001:db8::7 mail.sender.test

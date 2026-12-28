@@ -5,7 +5,6 @@
 #include "common.h"
 
 int smtp_gendynamic(struct barid_conf *sconf);
-void smtp_freedynamic();
 int smtp_handlecode(struct client *client, int code);
 
 #endif /* __SMTP_H_INC_H */

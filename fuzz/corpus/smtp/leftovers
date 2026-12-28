@@ -1,0 +1,10 @@
+!8EHLO a
+NOOP      <a@b.c>
+MAIL
+MAIL FROM:<a@b.c>
+NOOP    <alice@example.com>
+RCPT
+RCPT TO:<bob@example.com>
+DATA
+hi
+.

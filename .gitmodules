@@ -1,9 +1,9 @@
 [submodule "dist/mbedtls"]
 	path = dist/mbedtls
-	url = https://github.com/ARMmbed/mbedtls.git
+	url = https://github.com/Mbed-TLS/mbedtls.git
 [submodule "dist/inih"]
 	path = dist/inih
 	url = https://github.com/benhoyt/inih.git
 [submodule "dist/libspf2"]
 	path = dist/libspf2
-	url = https://github.com/ohnx/libspf2.git
+	url = https://github.com/shevek/libspf2.git

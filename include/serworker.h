@@ -1,30 +1,33 @@
 #ifndef __SERWORKER_H_INC
 #define __SERWORKER_H_INC
 
-int serworker_deliver(int fd, struct mail *mail);
-#ifndef USE_PTHREADS
-int serworker_loop(void *z);
-#else
+/* struct spfcheck */
+#include "spfcheck.h"
+
+/* pthread_t */
 #include <pthread.h>
-void *serworker_loop(void *z);
-#endif
 
 /* handle for serworkers */
 struct serworker {
-#ifndef USE_PTHREADS
-    /* thread handle and stack */
-    int pid;
-    void *stack;
-#else
     /* thread handle */
     pthread_t thread;
-#endif
 
     /* main barid config */
     struct barid_conf *sconf;
 
-    /* serialization fd */
+    /* SPF checker for this worker (NULL when SPF is off) */
+    struct spfcheck *spf;
+
+    /* clients with a mail to deliver come in here (as pointers) */
     int pfd;
+
+    /* and go back to the network workers here (epoll fd) */
+    int efd;
 };
+
+/* wait for a client, deliver its mail, and reply to it. returns 0 if there was
+ * no client */
+int serworker_step(struct serworker *self);
+void *serworker_loop(void *z);
 
 #endif /* __SERWORKER_H_INC */

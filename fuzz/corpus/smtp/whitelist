@@ -1,0 +1,10 @@
+!EHLO x
+MAIL FROM:<s@remote.example>
+RCPT TO:<alice@example.com>
+RCPT TO:<a@example.com>
+RCPT TO:<postmaster@EXAMPLE.NET>
+RCPT TO:<carol@>
+DATA
+hi
+.
+QUIT

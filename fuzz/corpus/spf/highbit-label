@@ -1,0 +1,4 @@
+fuzz.ÿÿÿÿ
+v=spf1 exists:%{D1}.x -all
+
+192.0.2.1

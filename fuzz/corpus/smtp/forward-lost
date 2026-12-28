@@ -1,0 +1,17 @@
+!€EHLO c.example
+MAIL FROM:<a@b.example>
+RCPT TO:<c@example.com>
+RCPT TO:<z@example.com>
+RCPT TO:<c@example.com>
+DATA
+y
+.
+MAIL FROM:<z@b.example>
+RCPT TO:<c@example.com>
+RSET
+MAIL FROM:<b@b.example>
+RCPT TO:<c@example.com>
+DATA
+z
+.
+NOOP

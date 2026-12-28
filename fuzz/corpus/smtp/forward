@@ -1,0 +1,17 @@
+!€EHLO c.example
+MAIL FROM:<a@b.example> BODY=8BITMIME
+RCPT TO:<c@example.com>
+RCPT TO:<d@example.net>
+RCPT TO:<e@example.org>
+DATA
+Subject: é
+
+..
+.x
+From y
+.
+MAIL FROM:<>
+RCPT TO: <c@example.com>
+DATA
+.
+QUIT

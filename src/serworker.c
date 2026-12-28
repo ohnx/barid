@@ -1,160 +1,105 @@
 /* this file does most of disk i/o */
-/* free() */
-#include <stdlib.h>
-/* write(), read() */
+/* read() */
 #include <unistd.h>
+/* EPOLLOUT */
+#include <sys/epoll.h>
 /* strlen() */
 #include <string.h>
-/* inet_ntop() */
-#include <arpa/inet.h>
+/* INET6_ADDRSTRLEN */
+#include <netinet/in.h>
 /* getnameinfo() */
 #include <netdb.h>
 
-/* running flag */
+/* struct client, struct mail */
 #include "common.h"
 /* struct serworker */
 #include "serworker.h"
+/* networker_rearm(), networker_drop() */
+#include "networker.h"
 /* logger_log() */
 #include "logger.h"
-/* mail_destroy() */
+/* mail_serialize_mbox(), etc. */
 #include "mail.h"
+/* forward_rcpt(), forward_mail() */
+#include "forward.h"
+/* net_tx(), net_ntop() */
+#include "net.h"
+/* smtp_handlecode() */
+#include "smtp.h"
+/* spfcheck_mailfrom() */
+#include "spfcheck.h"
 
-int serworker_deliver(int fd, struct mail *mail) {
-    return sizeof(mail) - write(fd, &mail, sizeof(mail));
-}
-
-#ifndef USE_PTHREADS
-int serworker_loop(void *z) {
-#else
-void *serworker_loop(void *z) {
-#endif
-    struct serworker *self = (struct serworker *)z;
-    struct mail *mail;
-    unsigned int len;
-    int i;
-    char ip[46], hst[NI_MAXHOST], *at_loc, *fo, *fo_o, *cps;
-    SPF_request_t *spf_request = NULL;
-    SPF_response_t *spf_response = NULL;
-
-start:
-    /* read in the pointer to the mail object to serialize */
-    len = read(self->pfd, &mail, sizeof(mail));
-
-    /* data read was not a pointer */
-    if (len != sizeof(mail)) goto next;
+/* check, log and deliver the mail a client has sent. returns the reply for the
+ * client, which will try again later if that is a 451 (or 0 if it is in reply) */
+static int serworker_process(struct serworker *self, struct client *client, char *reply) {
+    struct mail *mail = client->mail;
+    const char *tls = client->ssl ? "(secured using TLS)" : "(not secure)";
+    const char *why;
+    char ip[INET6_ADDRSTRLEN], hst[NI_MAXHOST], mbox[MAIL_MAILBOX_MAX + 1];
+    int i, r, code = 250;
 
     /* ip info */
-    if (mail->extra.origin_ip.ss_family == AF_INET6)
-        inet_ntop(AF_INET6, &(((struct sockaddr_in6 *)&(mail->extra.origin_ip))->sin6_addr), ip, 46);
-    else
-        inet_ntop(AF_INET, &(((struct sockaddr_in *)&(mail->extra.origin_ip))->sin_addr), ip, 46);
-    getnameinfo((struct sockaddr *)(&(mail->extra.origin_ip)), sizeof(mail->extra.origin_ip), hst, sizeof(hst), NULL, 0, 0);
+    net_ntop(&client->peer.sin6_addr, ip);
+    if (getnameinfo((struct sockaddr *)&client->peer, sizeof(client->peer), hst, sizeof(hst), NULL, 0, NI_NAMEREQD))
+        strcpy(hst, ip);
 
     /* check SPF */
-    if (self->sconf->spf_server) {
-        spf_request = SPF_request_new(self->sconf->spf_server);
+    if (self->spf && (r = spfcheck_mailfrom(self->spf, &client->peer.sin6_addr, mail->froms_v,
+                                            mail->from_v, &why))) {
+        /* SPF verification failed, so skip delivering the mail */
+        logger_log(INFO, "REJECTED mail from %s (%s) %s to %s due to %s", hst, ip, tls, mail->to_v, why);
+        return r > 0 ? 8550 : 451;
+    }
 
-        /* set the right ip */
-        if (mail->extra.origin_ip.ss_family == AF_INET) {
-            if (SPF_request_set_ipv4(spf_request,
-                                    ((struct sockaddr_in *)&(mail->extra.origin_ip))->sin_addr))
-                goto spf_fail;
-        } else if (!strncmp(ip, "::ffff:", 7)) {
-            if (SPF_request_set_ipv4_str(spf_request, ip+7))
-                goto spf_fail;
-        } else {
-            if (SPF_request_set_ipv6(spf_request,
-                                    ((struct sockaddr_in6 *)&(mail->extra.origin_ip))->sin6_addr))
-                goto spf_fail;
-        }
-
-        /* set the right domain */
-        if (SPF_request_set_env_from(spf_request, strrchr(mail->from_v, '@') + 1))
-            goto spf_fail;
-
-        /* send the query */
-        SPF_request_query_mailfrom(spf_request, &spf_response);
-
-        /* check the results */
-        if (SPF_response_result(spf_response) != SPF_RESULT_PASS) {
-            goto spf_fail;
-        }
+    if (self->sconf->delivery_mode == DELIVER_FORWARD) {
+        forward_mail(self->sconf, client, reply);
+        logger_log(INFO, "FORWARDED mail from %s (%s) %s to %s: %.*s", hst, ip, tls, mail->to_v,
+                   (int)strcspn(reply, "\r\n"), reply);
+        return 0;
     }
 
     /* Display log */
-    logger_log(INFO, "ACCEPTED mail from %s (%s) %s to %s",
-                strncmp(hst, "::ffff:", 7)?hst:&hst[7],
-                strncmp(ip, "::ffff:", 7)?ip:&ip[7],
-                (mail->extra).using_ssl?"(secured using TLS)":"(not secure)",
-                mail->to_v
-                );
+    logger_log(INFO, "ACCEPTED mail from %s (%s) %s to %s", hst, ip, tls, mail->to_v);
 
     /* loop through each of the addresses to deliver to */
-    for (i = 0; i < mail->to_c; i++) {
-        /* temporarily clear '@' to ignore domain */
-        at_loc = strchr(mail->to_v + i, '@');
-        *at_loc = 0;
-
-        /* allocate memory for file output name */
-        fo = fo_o = strdup(mail->to_v + i);
-
-        /* ignore all characters after last + sign */
-        cps = strchr(fo, '+');
-        if (cps) *cps = 0;
-
-        /* check for comments at start and skip past them */
-        if (*fo == '(' && (cps = strchr(fo, ')')) != NULL) fo = cps+1;
-
-        /* check for comments at end and null them out */
-        if (fo[strlen(fo)] == ')' && (cps = strchr(fo, '(')) != NULL) *cps = 0;
-
-        /* call serialize function to file */
-        if (self->sconf->delivery_mode == DELIVER_MBOX) {
-            if (mail_serialize_mbox(mail, fo))
-                logger_log(WARN, "Failed to deliver mail to %s!", mail->to_v + i);
-        } else {
-            if (mail_serialize_maildir(mail, fo))
-                logger_log(WARN, "Failed to deliver mail to %s!", mail->to_v + i);
+    for (i = 0; i < mail->to_c; i += strlen(mail->to_v + i) + 1) {
+        /* the mailbox (file) name was already checked at RCPT time, but check
+         * again here rather than trust it. then call serialize function */
+        if (mail_mailbox(mail->to_v + i, mbox, sizeof(mbox)) || mail_serialize_mbox(mail, mbox)) {
+            logger_log(WARN, "Failed to deliver mail to %s!", mail->to_v + i);
+            code = 451;
         }
-
-        /* cleanup */
-        free(fo_o);
-        fo_o = NULL;
-
-        /* advance to next mailbox */
-        *at_loc = '@';
-        i += strlen(mail->to_v + i);
     }
 
-    goto cleanup_mail;
+    return code;
+}
 
-spf_fail:
-    /* SPF verification failed, so skip delivering the mail */
-    logger_log(INFO, "REJECTED mail from %s (%s) %s to %s due to %s",
-                strncmp(hst, "::ffff:", 7)?hst:&hst[7],
-                strncmp(ip, "::ffff:", 7)?ip:&ip[7],
-                (mail->extra).using_ssl?"(secured using TLS)":"(not secure)",
-                mail->to_v,
-                spf_response?SPF_strresult(SPF_response_result(spf_response)):"SPF verification failure"
-                );
+int serworker_step(struct serworker *self) {
+    struct client *client;
+    char reply[LARGEBUF] = "";
+    int code = 0;
 
-cleanup_mail:
-    /* cleanup when done */
-    mail_destroy(mail);
+    /* read in the pointer to the client */
+    if (read(self->pfd, &client, sizeof(client)) != (ssize_t)sizeof(client)) return 0;
 
-    if (spf_response) {
-        SPF_response_free(spf_response);
-        spf_response = NULL;
-    }
-    if (spf_request) {
-        SPF_request_free(spf_request);
-        spf_request = NULL;
+    if (client->state != S_MAIL) {
+        /* there is no mail yet, only another recipient to forward */
+        forward_rcpt(self->sconf, client, reply);
+    } else {
+        code = serworker_process(self, client, reply);
+        mail_reset(client->mail);
     }
 
-next:
-    if (!running) goto end;
-    else goto start;
+    /* reply, and let the network workers carry on with this client */
+    if (code ? smtp_handlecode(client, code) : net_tx(client, (unsigned char *)reply, strlen(reply)) <= 0)
+        networker_drop(client);
+    else
+        networker_rearm(self->efd, client, EPOLLOUT);
 
-end:
-    return 0;
+    return 1;
+}
+
+void *serworker_loop(void *z) {
+    for (;;) serworker_step((struct serworker *)z);
+    return NULL;
 }

@@ -1,0 +1,21 @@
+# Undefined behaviour in libspf2 that is still there upstream (d14abff) but
+# harmless in practice. Ignored by the fuzz_spf build, so that fuzzing gets
+# past it instead of stopping at the first record that triggers it.
+
+# SPF_c_parse_cidr() computes src + (size_t)-1, i.e. looks at the byte
+# before a mechanism argument, when that argument is empty ("a:", "mx/").
+# That byte is always inside the record (it starts with "v=spf1").
+[pointer-overflow]
+fun:SPF_c_parse_cidr
+
+# SPF_c_parse_var() reads the digits of %{d123456789012} into an int,
+# which overflows before the range check (the result is still checked).
+[signed-integer-overflow]
+fun:SPF_c_parse_var
+
+# SPF_c_parse_cidr_ip4() puts the result of strtoul() in an int, so a huge CIDR
+# length ("a/99999999999999999999") passes its range check as -1, and then
+# SPF_i_match_ip4() shifts by a negative number. All that changes is which
+# addresses the sender's own record matches.
+[shift]
+fun:SPF_i_match_ip4

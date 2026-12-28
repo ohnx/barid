@@ -1,0 +1,12 @@
+NOOP
+HELO relay.example
+RSET
+EHLO relay.example
+STARTTLS
+MAIL FROM:<a@remote.example>
+RSET
+MAIL FROM:<b@remote.example>
+RCPT TO:<alice@example.com>
+RCPT TO:<bob+list@example.net>
+RSET
+QUIT

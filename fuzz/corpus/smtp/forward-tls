@@ -1,0 +1,9 @@
+!¬EHLO c.example
+STARTTLS
+EHLO c.example
+MAIL FROM:<a@b.example>
+RCPT TO:<c@example.com>
+DATA
+a
+.
+QUIT

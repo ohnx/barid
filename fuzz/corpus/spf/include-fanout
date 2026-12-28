@@ -1,0 +1,5 @@
+x.inc.fuzz.test
+v=spf1 include:a.%{d} include:b.%{d} include:c.%{d} -all
+
+192.0.2.9
+v=spf1 -all

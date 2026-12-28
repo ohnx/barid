@@ -3,18 +3,20 @@
 #include <stdlib.h>
 /* epoll-family functions */
 #include <sys/epoll.h>
-/* strstr(), strncmp() */
+/* memmem(), strncmp() */
 #include <string.h>
+/* strncasecmp() */
+#include <strings.h>
+/* write() */
+#include <unistd.h>
 
-/* mbedtls_ssl_free */
+/* MBEDTLS_ERR_SSL_* */
 #include "mbedtls/ssl.h"
 
-/* running flag */
+/* struct client */
 #include "common.h"
 /* struct networker */
 #include "networker.h"
-/* serworker_deliver() */
-#include "serworker.h"
 /* mail family functions */
 #include "mail.h"
 /* smtp_handlecode() */
@@ -27,36 +29,150 @@
 #define xstr(s) str(s)
 #define str(s) #s
 
-#include <errno.h>
+/* pthread_mutex_lock() */
+#include <pthread.h>
+/* shutdown() */
+#include <sys/socket.h>
+/* clock_gettime() */
+#include <time.h>
 
-#ifndef USE_PTHREADS
-int networker_loop(void *z) {
-#else
-void *networker_loop(void *z) {
-#endif
-    struct networker *self = (struct networker *)z;
-    struct epoll_event epevnt;
-    struct client *client;
-    struct mail *email_tmp;
-    int rcn, ll, i, lc;
+/* every connected client, for the connection limits and the idle timeout */
+static pthread_mutex_t clients_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct client *clients = NULL;
+static int clients_n = 0;
+
+static time_t networker_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec;
+}
+
+static int networker_sameip(const struct in6_addr *a, const struct in6_addr *b) {
+    /* anyone with IPv6 has at least a /64 of addresses, so a /64 counts as one
+     * address. IPv4 addresses are mapped into IPv6 (::ffff:a.b.c.d) */
+    return !memcmp(a, b, IN6_IS_ADDR_V4MAPPED(a) || IN6_IS_ADDR_V4MAPPED(b) ? 16 : 8);
+}
+
+/*
+ * start keeping track of a newly accepted client (client->peer must be set).
+ * returns -1, and does nothing, if that would make more than max_total
+ * clients, or more than max_per_ip from the client's address (0 = no limit).
+ */
+int networker_track(struct client *client, int max_total, int max_per_ip) {
+    struct client *c;
+    int n = 0;
+
+    pthread_mutex_lock(&clients_lock);
+    if (max_total > 0 && clients_n >= max_total) goto full;
+    if (max_per_ip > 0) {
+        for (c = clients; c; c = c->next)
+            if (networker_sameip(&(c->peer.sin6_addr), &(client->peer.sin6_addr)) &&
+                ++n >= max_per_ip) goto full;
+    }
+
+    client->last_active = networker_now();
+    client->prev = NULL;
+    client->next = clients;
+    if (clients) clients->prev = client;
+    clients = client;
+    clients_n++;
+    client->tracked = 1;
+    pthread_mutex_unlock(&clients_lock);
+    return 0;
+
+full:
+    pthread_mutex_unlock(&clients_lock);
+    return -1;
+}
+
+static void networker_untrack(struct client *client) {
+    pthread_mutex_lock(&clients_lock);
+    if (client->tracked) {
+        if (client->prev) client->prev->next = client->next;
+        else clients = client->next;
+        if (client->next) client->next->prev = client->prev;
+        clients_n--;
+        client->tracked = 0;
+    }
+    pthread_mutex_unlock(&clients_lock);
+}
+
+/* the client isn't idle (and with busy set, won't be until the next call) */
+static void networker_touch(struct client *client, int busy) {
+    pthread_mutex_lock(&clients_lock);
+    client->last_active = networker_now();
+    client->busy = busy;
+    pthread_mutex_unlock(&clients_lock);
+}
+
+/*
+ * disconnect clients that have done nothing for more than timeout seconds (or
+ * 10, while max_total clients are connected and nobody else can get in).
+ * shutting the socket down makes epoll report it, and the worker that gets
+ * that event drops the client. (clients are taken off the list before their
+ * socket is closed, so this never touches a closed or reused descriptor.)
+ */
+void networker_reap(int timeout, int max_total) {
+    struct client *c;
+    time_t now;
+
+    if (timeout <= 0) return;
+    now = networker_now();
+
+    pthread_mutex_lock(&clients_lock);
+    if (max_total > 0 && clients_n >= max_total && timeout > 10) timeout = 10;
+    for (c = clients; c; c = c->next)
+        if (!c->busy && now - c->last_active > timeout)
+            shutdown(c->cfd, SHUT_RDWR);
+    pthread_mutex_unlock(&clients_lock);
+}
+
+/* free everything associated with a client */
+void networker_drop(struct client *client) {
+    networker_untrack(client);
+    net_close(client);
+    if (client->mail) mail_destroy(client->mail);
+    free(client);
+}
+
+/*
+ * wait for the next event for a client. another worker may get that event, and
+ * drop the client, right away: don't touch the client after calling this
+ */
+void networker_rearm(int efd, struct client *client, uint32_t events) {
+    struct epoll_event evt = {0};
+
+    evt.events = events | EPOLLONESHOT | EPOLLRDHUP;
+    evt.data.ptr = client;
+    if (epoll_ctl(efd, EPOLL_CTL_MOD, client->cfd, &evt) < 0) {
+        logger_log(WARN, "Failed to listen to client %d!", client->cfd);
+        networker_drop(client);
+    }
+}
+
+/* what to do with a client after networker_process() */
+enum nw_result {
+    NW_KEEP,    /* wait for more from the client */
+    NW_DELIVER, /* pass the client to a delivery worker, for its mail, or (when
+                 * mails are forwarded) its latest recipient */
+    NW_CLOSE    /* drop the client */
+};
+
+/* handle one epoll event for a client */
+static enum nw_result networker_process(struct networker *self, struct client *client, uint32_t events) {
+    int rcn, ll, i, lc, seen = 0;
+    int forward = self->sconf->delivery_mode == DELIVER_FORWARD;
     unsigned char *lns, *lptr;
     enum known_verbs lverb;
 
-start:
-    if (epoll_wait(self->efd, &epevnt, 1, -1) < 0) {
-        if (errno == EINTR && running) goto start;
-        goto end;
-    }
-    client = (struct client *)(epevnt.data.ptr);
-
     /* error occurred */
-    if ((epevnt.events & EPOLLRDHUP) ||
-        (epevnt.events & EPOLLERR) ||
-        (epevnt.events & EPOLLHUP)) goto client_cleanup;
+    if ((events & EPOLLRDHUP) ||
+        (events & EPOLLERR) ||
+        (events & EPOLLHUP)) goto client_cleanup;
 
-    if ((epevnt.events & EPOLLOUT) && client->state == S_BRANDNEW) {
+    if (client->state == S_BRANDNEW) {
         /* brand new connection */
-        smtp_handlecode(client, 220);
+        if (smtp_handlecode(client, 220)) goto client_cleanup;
 
         /* update stage */
         client->state = S_HELO;
@@ -64,11 +180,8 @@ start:
         goto next_evt;
     }
 
-    /* ??? programmer error?? */
-    if (!(epevnt.events & EPOLLIN) && !(epevnt.events & EPOLLPRI)) {
-        logger_log(WARN, "wat %d", epevnt.events);
-        goto next_evt;
-    }
+    /* back from a delivery worker: the buffer may hold more lines already */
+    if (events & EPOLLOUT) goto parse;
 
     /* for some states it is unsafe to perform a read right away */
     if (client->state == S_SSL_HS) {
@@ -101,9 +214,12 @@ rx_again:
     /* null-terminate data */
     client->buf[client->bio + rcn] = 0; /* null terminate for strstr safety */
 
-    /* update the offset */
+    /* update the offset. there is no end of a line in what was here before, but
+     * its last byte may be the CR of one */
+    seen = client->bio ? client->bio - 1 : 0;
     client->bio += rcn;
 
+parse:
     /* start from the start of the buffer */
     lns = client->buf;
     lptr = NULL;
@@ -112,8 +228,16 @@ next_line:
     /* update our search to begin at the end of lptr */
     if (lptr) lns = lptr + 2;
 
-    if (!(lptr = (unsigned char *)strstr((char *)lns, "\r\n")))
-        goto parsing_done; /* done reading all lines */
+    /* find the end of this line (by length: the line may contain NULs) */
+    lptr = memmem(lns + seen, client->buf + client->bio - lns - seen, "\r\n", 2);
+    seen = 0;
+    if (!lptr) goto parsing_done; /* done reading all lines */
+
+    /* the rest of a line that was too long: throw it away too */
+    if (client->skip_line) {
+        client->skip_line = 0;
+        goto next_line;
+    }
 
     /* this line starts at lns and ends at lptr */
     ll = lptr - lns;
@@ -123,38 +247,51 @@ next_line:
 
     /* Check if we are in data mode */
     if (client->state == S_END_DATA) {
-        /* change \0\n to \n\0 for data appending purposes */
-        *lptr = '\n';
-        *(lptr + 1) = '\0';
-
-        if (*lns == '.' && lns[1] == '\n') {
-            /* create a new mail with the server info */
-            email_tmp = mail_new(client->mail->froms_v);
-
-            /* set using ssl or not */
-            if (client->ssl) mail_setattr(client->mail, SSL_USED, NULL);
-
-            /* set remote address */
-            mail_setattr(client->mail, REMOTE_ADDR, (const char *)&(client->cfd));
-
-            /* deliver this mail */
-            serworker_deliver(self->pfd, client->mail);
-
-            /* overwrite the old one */
-            client->mail = email_tmp;
-
-            /* start the process all over again! */
+        if (ll == 1 && *lns == '.') {
+            /* end of data */
             client->state = S_MAIL;
-            lc = 250;
-            goto line_handle_code;
+
+            /* if anything went wrong while receiving it, this is the time to
+             * say so (and to drop the mail) */
+            if (client->data_err) {
+                lc = client->data_err;
+                client->data_err = 0;
+                mail_reset(client->mail);
+                goto line_handle_code;
+            }
+
+            goto deliver;
         }
 
-        i = mail_appenddata(client->mail, (char *)(lns));
+        /* this mail has already failed; just wait for the end */
+        if (client->data_err) goto next_line;
+
+        /* NUL bytes have no place in a mail. neither do a CR or LF on their
+         * own: servers don't agree on whether those end a line, so the next one
+         * could see the end of this mail, and more commands, in the middle of
+         * it (SMTP smuggling). mailboxes don't have that problem */
+        if (memchr(lns, '\0', ll) ||
+            (forward && (memchr(lns, '\r', ll) || memchr(lns, '\n', ll)))) {
+            client->data_err = 554;
+            goto next_line;
+        }
+
+        /* the CRLF is part of the mail */
+        *lptr = '\r';
+
+        i = mail_appenddata(client->mail, (char *)(lns), ll + 2);
         switch (i) {
-        case MAIL_ERROR_DATAMAX: lc = 552; goto line_handle_code; break;
-        case MAIL_ERROR_OOM: lc = 451; goto line_handle_code; break;
+        case MAIL_ERROR_NONE: break;
+        case MAIL_ERROR_DATAMAX: client->data_err = 552; break;
+        default: client->data_err = 451; break;
         }
         goto next_line;
+    }
+
+    /* commands with NUL bytes in them are not valid either */
+    if (memchr(lns, '\0', ll)) {
+        lc = 8500;
+        goto line_handle_code;
     }
 
     /* at this point we are expecting a verb */
@@ -183,7 +320,15 @@ next_line:
     case 'R': if (!strncmp((char *)lns, "RSET", 4)) lverb = V_RSET;
               else if (!strncmp((char *)lns, "RCPT", 4)) lverb = V_RCPT;
               break;
-    case 'S': if (!strncmp((char *)lns, "STARTTLS", 8)) lverb = V_STLS; break;
+    case 'S': if (!strncasecmp((char *)lns, "STARTTLS", 8)) lverb = V_STLS; break;
+    }
+
+    /* no command needs to be longer than this (RFC 5321 allows 512 bytes, and an
+     * extension like 8BITMIME a few more). all that a huge name is good for is
+     * to make the SPF check a lot of work */
+    if (ll > 600 && lverb != V_UNKN) {
+        lc = 500;
+        goto line_handle_code;
     }
 
     /* default = 250 OK */
@@ -191,16 +336,21 @@ next_line:
 
     switch (lverb) {
     case V_NOOP: break;
-    case V_UNKN: lc = 502; break; /* 502 command unknown */
+    case V_UNKN:
+        lc = 502; /* 502 command unknown */
+        if (client->state != S_HELO) break;
+
+        /* no mail server starts with one of those, but a web browser that a
+         * web page made connect here does: "POST / HTTP/1.1". hang up before
+         * getting to the commands that the page put in the rest of it */
+        smtp_handlecode(client, lc);
+        goto client_cleanup;
     case V_QUIT: lc = 221; break;
     case V_RSET:
-        /* reset the mail */
-        if (client->mail) {
-            mail_reset(client->mail);
-            client->state = S_MAIL;
-        } else {
-            client->state = S_HELO;
-        }
+        /* reset the mail (but a client that hasn't said EHLO yet, or
+         * again since STARTTLS, still has to) */
+        if (client->mail) mail_reset(client->mail);
+        if (client->state != S_HELO) client->state = S_MAIL;
 
         lc = 250;
         break;
@@ -215,7 +365,7 @@ next_line:
 
         /* initialize the mail struct */
         if (client->mail) mail_reset(client->mail);
-        else client->mail = mail_new(NULL);
+        else client->mail = mail_new();
         if (!(client->mail)) {
             logger_log(WARN, "Server out of memory!");
             goto client_cleanup;
@@ -233,15 +383,29 @@ next_line:
             /* update state */
             client->state = S_MAIL;
             break;
-        default: logger_log(ERR, "Uncaught exception "__FILE__ ":" xstr(__LINE__) " in " MAILVER); goto end;
+        default:
+            /* a bug, but not a reason to stop serving everyone else */
+            logger_log(ERR, "Uncaught exception "__FILE__ ":" xstr(__LINE__) " in " MAILVER);
+            lc = 451; break;
         }
         break;
     case V_STLS:
         /* TODO: check memory leak if we overwrite server after STARTTLS - should be covered in mail, right? */
         if (!(self->sconf->ssl_enabled)) { lc = 502; break; } /* 502 command unknown */
-        if (client->state != S_MAIL) { lc = 503; break; } /* 503 wrong sequence */
-        lc = 8220; /* 8220 is a custom code for starting TLS handshake */
-        break;
+        if (client->ssl || client->state != S_MAIL) { lc = 503; break; } /* 503 wrong sequence */
+        if (ll != 8) { lc = 501; break; } /* STARTTLS takes no arguments */
+
+        /*
+         * anything the client sent after STARTTLS was sent before TLS
+         * started, so it may come from a man in the middle: throw it away
+         * rather than run it as if it had come over TLS (CVE-2011-0411).
+         * and forget the EHLO, which the client has to send again.
+         */
+        client->bio = 0;
+        client->skip_line = 0;
+        if (client->mail) mail_reset(client->mail);
+        if (smtp_handlecode(client, 8220)) goto client_cleanup;
+        goto next_evt;
     case V_MAIL:
         if (client->state != S_MAIL) { lc = 503; break; } /* 503 wrong sequence */
 
@@ -255,13 +419,17 @@ next_line:
         /* store the address from in the mail struct */
         i = mail_setattr(client->mail, FROM, (char *)(lns + i));
         switch (i) {
-        case MAIL_ERROR_PARSE: lc = 501; break;
+        case MAIL_ERROR_PARSE:
+        case MAIL_ERROR_INVALIDEMAIL: lc = 501; break;
         case MAIL_ERROR_OOM: lc = 451; break;
         case MAIL_ERROR_NONE:
             lc = 250;
             /* update state */
             client->state = S_RCPT; break;
-        default: logger_log(ERR, "Uncaught exception "__FILE__ ":" xstr(__LINE__) " in " MAILVER); goto end;
+        default:
+            /* a bug, but not a reason to stop serving everyone else */
+            logger_log(ERR, "Uncaught exception "__FILE__ ":" xstr(__LINE__) " in " MAILVER);
+            lc = 451; break;
         }
         break;
     case V_RCPT:
@@ -284,10 +452,15 @@ next_line:
         case MAIL_ERROR_RCPTMAX: lc = 452; break;
         case MAIL_ERROR_USRNOTLOCAL: lc = 550; break;
         case MAIL_ERROR_NONE:
+            /* the other server has to agree */
+            if (forward) goto deliver;
             lc = 250;
             /* update state */
             client->state = S_DATA; break;
-        default: logger_log(ERR, "Uncaught exception "__FILE__ ":" xstr(__LINE__) " in " MAILVER); goto end;
+        default:
+            /* a bug, but not a reason to stop serving everyone else */
+            logger_log(ERR, "Uncaught exception "__FILE__ ":" xstr(__LINE__) " in " MAILVER);
+            lc = 451; break;
         }
         break;
     case V_DATA:
@@ -309,16 +482,41 @@ line_handle_code:
         /* no problemo, go to next line */
         goto next_line;
 
-    /* search for next line */
-    goto next_line;
+deliver:
+    /* a delivery worker takes over, and replies once it is done. keep what else
+     * the client has sent for after that */
+    lns = lptr + 2;
+    client->bio -= lns - client->buf;
+    memmove(client->buf, lns, client->bio);
+    return NW_DELIVER;
 
 parsing_done:
     if (lns == client->buf) {
-        if (client->bio + 1 >= LARGEBUF) {
-            /* no newlines found and the data is at max length; this line is too long */
-            smtp_handlecode(client, 500);
+        if (client->bio + 1 >= LINEBUF) {
+            /*
+             * no newlines found and the data is at max length; this line is
+             * too long. throw all of it away, up to the next CRLF: carrying
+             * on part-way through it would let the rest of a long line be
+             * taken as a separate line (a command, or the "." that ends
+             * DATA), which is how SMTP smuggling works.
+             */
+            if (!client->skip_line) {
+                if (client->state == S_END_DATA) {
+                    /* report it once the mail ends */
+                    if (!client->data_err) client->data_err = 500;
+                } else if (smtp_handlecode(client, 500)) {
+                    goto client_cleanup;
+                }
+                client->skip_line = 1;
+            }
 
-            client->bio = 0;
+            /* keep a trailing CR, it may be the start of the CRLF */
+            if (client->buf[client->bio - 1] == '\r') {
+                client->buf[0] = '\r';
+                client->bio = 1;
+            } else {
+                client->bio = 0;
+            }
         }
         /* no newlines here, but there's still room, so just read more. */
     } else {
@@ -329,34 +527,42 @@ parsing_done:
         memmove(client->buf, lns, client->bio);
     }
 
-    /*
-     * so... mbed tls has its own internal buffers, and these are separate from
-     * the system buffers. there may be new data on mbed tls' buffers, but none
-     * on the system buffers. since epoll checks system buffers, it is possible
-     * for mbed tls' buffers to never be consumed further. in order to fix this,
-     * if ssl is being used, we need to call mbedtls_ssl_read() until we get
-     * no more data left.
-     */
-    if (client->ssl) goto rx_again;
+    /* read what epoll can't tell us about, but no more: the other clients want
+     * their turn too */
+    if (net_pending(client)) goto rx_again;
 
 next_evt:
-    /* resume listening for data from this client on the socket */
-    epevnt.events = EPOLLIN | EPOLLONESHOT | EPOLLRDHUP;
-    if (epoll_ctl(self->efd, EPOLL_CTL_MOD, client->cfd, &epevnt) < 0) {
-        logger_log(WARN, "Failed to listen to client %d!", client->cfd);
-        goto client_cleanup;
-    }
-
-    if (!running) goto end;
-    else goto start;
-
-end:
-    return 0;
+    return NW_KEEP;
 
 client_cleanup:
-    /* clean up client data */
-    net_close(client);
-    if (client->mail) mail_destroy(client->mail);
-    free(client);
-    goto start;
+    return NW_CLOSE;
+}
+
+int networker_step(struct networker *self, int timeout) {
+    struct epoll_event evt;
+    struct client *client;
+
+    if (epoll_wait(self->efd, &evt, 1, timeout) < 1) return 0;
+    client = evt.data.ptr;
+    networker_touch(client, 0);
+
+    switch (networker_process(self, client, evt.events)) {
+    case NW_KEEP:
+        networker_rearm(self->efd, client, EPOLLIN);
+        break;
+    case NW_DELIVER:
+        networker_touch(client, 1);
+        if (write(self->pfd, &client, sizeof(client)) == (ssize_t)sizeof(client)) break;
+        logger_log(WARN, "Failed to pass client %d to a delivery worker!", client->cfd);
+        /* fall through */
+    case NW_CLOSE:
+        networker_drop(client);
+    }
+
+    return 1;
+}
+
+void *networker_loop(void *z) {
+    for (;;) networker_step((struct networker *)z, -1);
+    return NULL;
 }

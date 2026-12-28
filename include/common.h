@@ -3,29 +3,49 @@
 
 /* FILE */
 #include <stdio.h>
-/* sig_atomic_t */
-#include <signal.h>
+/* time_t */
+#include <time.h>
 /* struct sockaddr_in6 */
 #include <netinet/in.h>
 /* mbedtls_ssl_context */
 #include "mbedtls/ssl.h"
-/*SPF_server_t*/
-#include "spf.h"
+
+/* (the limits below can be overridden at compile time, e.g. by the fuzzers) */
 
 /* max length of an email's recipients (in bytes)
  * 512 recipients @ 256 bytes per email = 131072 B (128 KiB) */
+#ifndef MAIL_MAX_TO_C
 #define MAIL_MAX_TO_C           131072
+#endif
 
-/* max length of an email (in bytes) - default is 16777216 B (16 MiB) */
-#define MAIL_MAX_DATA_C         16777216
+/* max number of distinct mailboxes a mail can be delivered to (RFC 5321
+ * requires accepting at least 100) */
+#ifndef MAIL_MAX_RCPT
+#define MAIL_MAX_RCPT           100
+#endif
 
-/* buffer for a single line of input from a client */
+/* max length of an email (in bytes) - default is 37748736 B (36 MiB), which is
+ * enough for 25 MB of attachments: base64 makes about 36 MB of those */
+#ifndef MAIL_MAX_DATA_C
+#define MAIL_MAX_DATA_C         37748736
+#endif
+
+/* buffer for the input from a client, which has to hold a whole line (RFC 5321
+ * allows lines of 1000 bytes, but not every mail keeps to that) */
+#ifndef LINEBUF
+#define LINEBUF                 65536
+#endif
+
+/* buffer for a command to the server that mails are forwarded to, or its reply */
+#ifndef LARGEBUF
 #define LARGEBUF                4096
+#endif
 
 /* delivery mode */
 enum delivery_mode {
     DELIVER_MBOX = 0,
-    DELIVER_MAILDIR
+    DELIVER_MAILDIR,
+    DELIVER_FORWARD
 };
 
 /* server configuration*/
@@ -34,12 +54,16 @@ struct barid_conf {
     char *host;
     char *domains;
     char *accounts;
+    /* user to run as once the port is open (NULL: don't switch) */
+    char *user;
 
     /* workers */
     int network, delivery;
 
     /* network */
     struct sockaddr_in6 bind;
+    /* connection limits (0 = no limit) and idle timeout in seconds (0 = none) */
+    int max_conn, max_conn_ip, timeout;
 
     /* ssl */
     char *ssl_key;
@@ -47,8 +71,12 @@ struct barid_conf {
     char ssl_enabled;
 
     /* delivery */
-    SPF_server_t *spf_server;
+    char spf_enabled;
     enum delivery_mode delivery_mode;
+
+    /* the server to pass mails on to (for DELIVER_FORWARD) */
+    char *forward_host;
+    int forward_port;
 };
 
 #define BC_FLG_SSL_ENABLED 0x1
@@ -73,6 +101,16 @@ enum state {
 
 /* handle for clients */
 struct client {
+    /* list of all clients, for the connection limits and idle timeout
+     * (owned by networker.c, under its lock) */
+    struct client *prev, *next;
+    char tracked;
+    time_t last_active;
+    /* a delivery worker has it, so it is never idle */
+    char busy;
+    /* the client's address (IPv4 addresses are mapped into IPv6) */
+    struct sockaddr_in6 peer;
+
     /* client file descriptor */
     int cfd;
     /* the state of the client */
@@ -87,19 +125,26 @@ struct client {
     /* SSL context */
     mbedtls_ssl_context *ssl;
 
+    /* error to report at the end of DATA (0: none so far) */
+    int data_err;
+    /* discarding the rest of a line that was too long */
+    unsigned char skip_line;
+
     /* how many bytes of the input buffer have already been used */
     unsigned int bio;
     /* input buffer */
-    unsigned char buf[LARGEBUF];
+    unsigned char buf[LINEBUF];
 };
 
 /* this struct holds internal info for mails */
 struct mail_internal_info {
     int to_total_len;
     int data_total_len;
-    unsigned char using_ssl;
-    struct sockaddr_storage origin_ip;
 };
+
+/* instead of the connection to the server that a mail is forwarded to */
+#define FWD_NONE                (-1) /* there isn't one yet */
+#define FWD_FAILED              (-2) /* it failed */
 
 /* mail info that networker fills out and that serworker serializes */
 struct mail {
@@ -109,20 +154,23 @@ struct mail {
     /* the email address that this mail is from */
     int from_c;
     char *from_v;
+    /* the client said that there is 8-bit data in it (BODY=8BITMIME) */
+    char eightbit;
     /* email addresses this email is to */
     int to_c; /* total length of email address string */
     char *to_v; /* null-separated array of to email addresses */
-    /* message data */
+    int to_n; /* number of addresses in to_v */
+    /* message data, as the client sent it: lines that end in CRLF, with the
+     * '.' that SMTP adds to those that start with one */
     int data_c;
     char *data_v;
+    /* connection to the server that it is forwarded to */
+    int fwd;
     /* extra information (a null `extra` indicates this email is READONLY) */
     struct mail_internal_info extra;
 };
 
 /* version string */
 #define MAILVER "barid v1.2.4f"
-
-/* running flag */
-extern sig_atomic_t running;
 
 #endif /* __COMMON_H_INC */
