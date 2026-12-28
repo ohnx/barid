@@ -49,6 +49,7 @@
 #include <unistd.h>
 #include <netdb.h>
 #include <arpa/inet.h>
+#include <poll.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
 
@@ -63,8 +64,9 @@ static struct barid_conf conf;
 static struct networker nw;
 static struct serworker sw;
 
-/* the client's end of the connection, and whether barid closed it */
-static int peer, closed;
+/* the two ends of the connection, the client's and barid's, and whether barid has
+ * closed it */
+static int peer, cfd = -1, closed;
 /* everything that came out of a session: replies, and mbox messages (each
  * after a NUL, "account\n" and followed by a NUL) or what the server that mails
  * are forwarded to got (between NULs) */
@@ -192,16 +194,30 @@ int __wrap_getnameinfo(const struct sockaddr *a, socklen_t al, char *h, socklen_
 
 /* ------------------------------------------------------------ the client */
 
-/* let the workers handle everything there is, and collect the replies */
-static void pump(void) {
+/* collect the replies */
+static void drain(void) {
     char b[4096];
     ssize_t n;
+
+    while ((n = read(peer, b, sizeof(b))) > 0) fwrite(b, 1, n, out);
+    if (n == 0) closed = 1;
+}
+
+/* the client always makes room for the next reply: barid hangs up when there
+ * isn't any, which would depend on how many commands it gets at once */
+ssize_t __real_write(int fd, const void *buf, size_t len);
+ssize_t __wrap_write(int fd, const void *buf, size_t len) {
+    if (fd == cfd) drain();
+    return __real_write(fd, buf, len);
+}
+
+/* let the workers handle everything there is */
+static void pump(void) {
     int more;
 
     do {
         more = networker_step(&nw, 0);
-        while ((n = read(peer, b, sizeof(b))) > 0) fwrite(b, 1, n, out);
-        if (n == 0) closed = 1;
+        drain();
         more |= serworker_step(&sw);
     } while (more);
     if (!closed && tls.off < tls.len) FAIL("%zu bytes of a TLS record left unread", tls.len - tls.off);
@@ -210,6 +226,7 @@ static void pump(void) {
 /* run a session, and return everything that came out of it */
 static char *run(const char *data, size_t size, size_t chunk, size_t *len) {
     struct epoll_event evt = {0};
+    struct pollfd pfd;
     struct client *c;
     size_t off, n, i;
     ssize_t w;
@@ -218,14 +235,15 @@ static char *run(const char *data, size_t size, size_t chunk, size_t *len) {
 
     if (!(out = open_memstream(&res, len))) abort();
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv) < 0) abort();
-    peer = sv[1];
+    peer = pfd.fd = sv[1];
+    pfd.events = POLLIN;
     closed = 0;
     tls.off = tls.len = 0;
     up_fd = -1;
 
     /* the same as server.c does */
     if (!(c = calloc(1, sizeof(*c)))) abort();
-    c->cfd = sv[0];
+    c->cfd = cfd = sv[0];
     c->state = S_BRANDNEW;
     evt.events = EPOLLOUT | EPOLLONESHOT | EPOLLRDHUP;
     evt.data.ptr = c;
@@ -244,8 +262,12 @@ static char *run(const char *data, size_t size, size_t chunk, size_t *len) {
 
     shutdown(peer, SHUT_WR);
     pump();
+    /* (a socket that barid has closed stays open for a moment if another process
+     * is just looking at it, like ss -p does) */
+    if (!closed && poll(&pfd, 1, 1000) > 0) drain();
     if (!closed) FAIL("client not dropped after it hung up");
     close(peer);
+    cfd = -1;
     if (fcntl(up_fd, F_GETFD) != -1) FAIL("connection to the other server left open");
     fclose(out);
     return res;
@@ -317,7 +339,7 @@ static int next_reply(const char **p, const char *end, const char *mbox, size_t 
 static void check_session(const char *data, size_t size, const char *p, size_t len) {
     const char *end = p + len, *eol, *line = data;
     char *mbox = NULL;
-    size_t mboxlen = 0;
+    size_t mboxlen = 0, total = 0;
     FILE *f = NULL;
     int code, delivered, bol = 1, bad = 0;
 
@@ -326,7 +348,8 @@ static void check_session(const char *data, size_t size, const char *p, size_t l
         if (f && !(eol - line == 1 && *line == '.')) {
             /* a line of a mail: without its first '.', and with a '>' in front
              * of each "From " (after a bare LF too) */
-            if (eol - line > LARGEBUF - 3 || memchr(line, 0, eol - line)) bad = 1;
+            total += eol + 2 - line;
+            if (eol - line > LINEBUF - 3 || memchr(line, 0, eol - line) || total > MAIL_MAX_DATA_C) bad = 1;
             for (line += *line == '.'; line <= eol; line++) {
                 if (bol && eol - line >= 5 && !memcmp(line, "From ", 5)) fputc('>', f);
                 fputc(line < eol ? *line : '\n', f);
@@ -338,7 +361,8 @@ static void check_session(const char *data, size_t size, const char *p, size_t l
         if (f) fclose(f);
         code = next_reply(&p, end, f ? mbox : NULL, mboxlen, &delivered);
         if (f && (code == 250) != (delivered > 0)) FAIL("reply %d, but %d deliveries", code, delivered);
-        if (f && code != 250 && !bad && !fail_writes && mboxlen < MAIL_MAX_DATA_C / 2) FAIL("good mail refused with a %d", code);
+        if (f && code == 250 && bad) FAIL("delivered a bad mail");
+        if (f && code != 250 && !bad && !fail_writes) FAIL("good mail refused with a %d", code);
         if (f) free(mbox);
         f = NULL;
         if (!code || code == 221) break; /* barid hung up */
@@ -346,13 +370,13 @@ static void check_session(const char *data, size_t size, const char *p, size_t l
         if (code == 354) {
             if (!(f = open_memstream(&mbox, &mboxlen))) abort();
             bol = 1;
-            bad = 0;
+            total = bad = 0;
         }
     }
     if (f) { fclose(f); free(mbox); }
 
     /* the start of a line that is too long gets its reply early */
-    if (!eol && !f && data + size - line >= LARGEBUF - 1) next_reply(&p, end, NULL, 0, &delivered);
+    if (!eol && !f && data + size - line >= LINEBUF - 1) next_reply(&p, end, NULL, 0, &delivered);
     if (p < end) FAIL("more replies than commands: %.*s", (int)(end - p), p);
 }
 
@@ -375,20 +399,21 @@ static void check_address(const char *s, size_t n) {
 static void check_forwarded(const char *data, size_t size, const char *p, size_t len) {
     enum { CLOSED, OPEN, LOST } conn = CLOSED, next;
     const char *end = p + len, *line = data, *eol, *arg, *r;
-    char name[LARGEBUF], from[LARGEBUF] = "", *want, *w;
+    char name[LINEBUF], from[LINEBUF] = "", *want, *w;
     int code, sent, rcpt, rcpts = 0, hello = 0, mail = 0, bad = 0;
     size_t n, total = 0;
 
     /* what the other server gets next, unless barid objects */
-    if (!(want = malloc(size + 2 * LARGEBUF + 200))) abort();
+    if (!(want = malloc(size + 2 * LINEBUF + 200))) abort();
     if (next_reply(&p, end, NULL, 0, &sent) != 220) FAIL("no greeting");
 
     for (; (eol = memmem(line, data + size - line, "\r\n", 2)); line = eol + 2) {
         n = eol - line;
         if (mail && !(n == 1 && *line == '.')) {
-            if (n > LARGEBUF - 3 || memchr(line, 0, n) || memchr(line, '\r', n) || memchr(line, '\n', n)) bad = 1;
+            if (n > LINEBUF - 3 || memchr(line, 0, n) || memchr(line, '\r', n) || memchr(line, '\n', n)) bad = 1;
             memcpy(w, line, n + 2);
             w += n + 2;
+            if (w - (want + 6) > MAIL_MAX_DATA_C) bad = 1;
             continue;
         }
 
@@ -398,7 +423,7 @@ static void check_forwarded(const char *data, size_t size, const char *p, size_t
             w += sprintf(w, "%s.\r\n%s", w == want + 6 ? "\r\n" : "", *r ? "QUIT\r\n" : "");
             code = next_reply(&p, end, want, w - want, &sent);
             if (sent && (bad || conn != OPEN)) FAIL("passed on a bad mail");
-            if (!sent && !bad && conn == OPEN && w - want < MAIL_MAX_DATA_C / 2) FAIL("good mail refused with a %d", code);
+            if (!sent && !bad && conn == OPEN) FAIL("good mail refused with a %d", code);
             if (sent ? code != (*r ? atoi(r) : 451) : code < 400) FAIL("got a %d for the mail, not %s", code, r);
             conn = CLOSED;
             *from = mail = 0;
@@ -471,7 +496,7 @@ static void check_forwarded(const char *data, size_t size, const char *p, size_t
     }
 
     /* the start of a line that is too long gets its reply early */
-    if (!eol && !mail && data + size - line >= LARGEBUF - 1) next_reply(&p, end, NULL, 0, &sent);
+    if (!eol && !mail && data + size - line >= LINEBUF - 1) next_reply(&p, end, NULL, 0, &sent);
     if (p < end) FAIL("more replies than commands: %.*s", (int)(end - p), p);
     free(want);
 }

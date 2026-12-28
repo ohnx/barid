@@ -160,7 +160,7 @@ enum nw_result {
 
 /* handle one epoll event for a client */
 static enum nw_result networker_process(struct networker *self, struct client *client, uint32_t events) {
-    int rcn, ll, i, lc;
+    int rcn, ll, i, lc, seen = 0;
     int forward = self->sconf->delivery_mode == DELIVER_FORWARD;
     unsigned char *lns, *lptr;
     enum known_verbs lverb;
@@ -214,7 +214,9 @@ rx_again:
     /* null-terminate data */
     client->buf[client->bio + rcn] = 0; /* null terminate for strstr safety */
 
-    /* update the offset */
+    /* update the offset. there is no end of a line in what was here before, but
+     * its last byte may be the CR of one */
+    seen = client->bio ? client->bio - 1 : 0;
     client->bio += rcn;
 
 parse:
@@ -227,8 +229,9 @@ next_line:
     if (lptr) lns = lptr + 2;
 
     /* find the end of this line (by length: the line may contain NULs) */
-    if (!(lptr = memmem(lns, client->buf + client->bio - lns, "\r\n", 2)))
-        goto parsing_done; /* done reading all lines */
+    lptr = memmem(lns + seen, client->buf + client->bio - lns - seen, "\r\n", 2);
+    seen = 0;
+    if (!lptr) goto parsing_done; /* done reading all lines */
 
     /* the rest of a line that was too long: throw it away too */
     if (client->skip_line) {
@@ -489,7 +492,7 @@ deliver:
 
 parsing_done:
     if (lns == client->buf) {
-        if (client->bio + 1 >= LARGEBUF) {
+        if (client->bio + 1 >= LINEBUF) {
             /*
              * no newlines found and the data is at max length; this line is
              * too long. throw all of it away, up to the next CRLF: carrying

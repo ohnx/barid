@@ -46,10 +46,10 @@ The first directory collects new inputs; the second holds the seeds.
 printed to stdout. Add `-fork=N -ignore_crashes=1` to keep going after a crash.
 Replay a crash with `fuzz/fuzz_smtp crash-<hash>`.
 
-The fuzz build shrinks barid's limits (`-DLARGEBUF=128 -DMAIL_MAX_TO_C=512
--DMAIL_MAX_DATA_C=2048`) so that overlong lines and full buffers are reachable
-with small inputs. Build with `make fuzz FUZZ_LIMITS=` to fuzz with the real
-limits (and pass a larger `-max_len`).
+The fuzz build shrinks barid's limits (`-DLINEBUF=128 -DLARGEBUF=128
+-DMAIL_MAX_TO_C=512 -DMAIL_MAX_DATA_C=1500`) so that overlong lines and full
+buffers are reachable with small inputs. Build with `make fuzz FUZZ_LIMITS=` to
+fuzz with the real limits (and pass a larger `-max_len`).
 
 `fuzz_forward` inputs are the other server's replies, separated by `|`, after two
 bytes that say how they arrive and how the connection ends; see the comment at

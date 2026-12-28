@@ -312,6 +312,23 @@ def refuses_long_commands():
 
 
 @test
+def big_mails_and_long_lines():
+    line = b"x" * 998 + b"\r\n"
+    biggest = line * (36 * 2 ** 20 // 1000)
+    biggest += b"x" * (36 * 2 ** 20 - len(biggest) - 2) + b"\r\n"
+    longest = b"x" * 65533 + b"\r\n"
+    up = Upstream()
+    with Barid(up.port) as b:
+        c = Client(b)
+        for mail in biggest, line + longest * 3 + line:
+            eq(c.mail(mail), [RCPT_OK, MAIL_OK])
+            assert up.conns[-1]["mail"] == mail
+        eq(c.mail(b"x" + biggest), [RCPT_OK, b"552 TOO MUCH DATA!\r\n"])
+        eq(c.mail(line + b"x" + longest + line), [RCPT_OK, b"500 LINE TOO LONG!\r\n"])
+        eq(c.mail(), [RCPT_OK, MAIL_OK])
+
+
+@test
 def refuses_addresses_with_two_meanings():
     up = Upstream()
     with Barid(up.port) as b:
@@ -483,7 +500,7 @@ def many_at_once():
 @test
 def nobody_waits_for_anyone_else():
     # the server only answers when all clients that there can be are waiting for it
-    everyone = threading.Barrier(16)
+    everyone = threading.Barrier(10)
 
     def reply(line):
         everyone.wait(20)
@@ -491,8 +508,8 @@ def nobody_waits_for_anyone_else():
 
     with Barid(Upstream(RCPT=reply).port, conf="[network]\nmax_connections_per_ip = 0\n") as b:
         time.sleep(0.5)     # barid has to notice first that the connection from __enter__() is gone
-        clients = [Client(b) for _ in range(16)]
-        with concurrent.futures.ThreadPoolExecutor(16) as pool:
+        clients = [Client(b) for _ in range(10)]
+        with concurrent.futures.ThreadPoolExecutor(10) as pool:
             for replies in pool.map(Client.mail, clients):
                 eq(replies, [RCPT_OK, MAIL_OK])
 

@@ -87,11 +87,11 @@ FUZZ_CC?=clang
 FUZZ_FLAGS?=-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
 # shrink protocol limits so their edge cases are reachable with small inputs;
 # build with FUZZ_LIMITS= to fuzz with the real limits
-FUZZ_LIMITS?=-DLARGEBUF=128 -DMAIL_MAX_TO_C=512 -DMAIL_MAX_DATA_C=2048
+FUZZ_LIMITS?=-DLINEBUF=128 -DLARGEBUF=128 -DMAIL_MAX_TO_C=512 -DMAIL_MAX_DATA_C=1500
 # what fuzz_forward and fuzz_smtp replace with their own versions
 FUZZ_WRAP=connect send recv getsockname
 fuzz/fuzz_smtp: FUZZ_WRAP+=mail_serialize_mbox net_sssl mbedtls_ssl_read mbedtls_ssl_write \
-	mbedtls_ssl_check_pending time getnameinfo
+	mbedtls_ssl_check_pending time getnameinfo write
 FUZZ_OBJ=$(patsubst objs/%.o,objs/fuzz/%.o,$(filter-out objs/server.o,$(OBJ)))
 SPF_SRC=$(filter-out %/spf_win32.c %/spf_dns_windns.c,$(wildcard dist/libspf2/src/libspf2/spf_*.c))
 

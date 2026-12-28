@@ -65,9 +65,9 @@ void net_ntop(const struct in6_addr *addr, char *out) {
 /* called in a thread context */
 int net_rx(struct client *client) {
     if (!(client->ssl))
-        return client->ret = read(client->cfd, client->buf + client->bio, LARGEBUF - client->bio - 1);
+        return client->ret = read(client->cfd, client->buf + client->bio, LINEBUF - client->bio - 1);
     budget = MBEDTLS_SSL_IN_CONTENT_LEN;
-    return client->ret = mbedtls_ssl_read(client->ssl, (unsigned char *)(client->buf + client->bio), LARGEBUF - client->bio - 1);
+    return client->ret = mbedtls_ssl_read(client->ssl, (unsigned char *)(client->buf + client->bio), LINEBUF - client->bio - 1);
 }
 
 /* called in a thread context */

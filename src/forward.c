@@ -85,7 +85,7 @@ static int forward_cmd(int fd, char *reply, int want, const char *fmt, ...) {
     len = vsnprintf(cmd, sizeof(cmd), fmt, args);
     va_end(args);
 
-    /* (it always fits: the line that the client sent did too) */
+    /* (it always fits: networker.c only takes commands of up to 600 bytes) */
     if (len >= sizeof(cmd)) return forward_error(reply, "command too long");
     if (forward_send(fd, cmd, len, 0)) return forward_error(reply, NULL);
 

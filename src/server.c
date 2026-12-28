@@ -71,7 +71,7 @@ static int server_conf(void *c, const char *s, const char *k, const char *v) {
         } else if (!strcmp(k, "delivery")) {
             sconf->delivery = atoi(v);
             if (sconf->delivery <= 0 || sconf->delivery > 1024) {
-                sconf->delivery = 16;
+                sconf->delivery = 10;
                 logger_log(WARN, "Invalid number of delivery workers, using default %d", sconf->delivery);
             }
         } else goto unknown;
@@ -243,7 +243,7 @@ int main(int argc, char **argv) {
 
     /* load configuration */
     config->bind.sin6_family = AF_INET6;
-    config->max_conn = 16;
+    config->max_conn = 10;
     config->max_conn_ip = 5;
     config->timeout = 300;
     i = ini_parse(argc == 2 ? argv[1] : "barid.ini", server_conf, config);
@@ -275,7 +275,7 @@ int main(int argc, char **argv) {
 
     /* config defaults */
     if (config->network <= 0) config->network = 2;
-    if (config->delivery <= 0) config->delivery = 16;
+    if (config->delivery <= 0) config->delivery = 10;
     if (!config->host) config->host = strdup("localhost");
     if (!config->domains) {
         logger_log(WARN, "No domains configured, accepting mail for all domains");

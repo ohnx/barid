@@ -307,27 +307,19 @@ store:
 }
 
 int mail_appenddata(struct mail *email, const char *data, int data_len) {
-    /* check there's enough room for this line of data (if not, realloc) */
-    while (((email->extra).data_total_len) < (email->data_c + data_len)) {
-        void *x;
-        /* reallocate memory */
-        (email->extra).data_total_len *= 2;
+    int total = email->extra.data_total_len;
+    char *x;
 
-        /* ensure max bounds for memory allocation */
-        if (((email->extra).data_total_len) > MAIL_MAX_DATA_C) {
-            /* restore the old amount of memory available */
-            (email->extra).data_total_len /= 2;
-            return MAIL_ERROR_DATAMAX;
-        }
+    if (data_len > MAIL_MAX_DATA_C - email->data_c) return MAIL_ERROR_DATAMAX;
 
-        /* reallocation + error checking */
-        x = realloc(email->data_v, (email->extra).data_total_len);
-        if (!x) {
-            /* restore the old amount of memory available */
-            (email->extra).data_total_len /= 2;
-            return MAIL_ERROR_OOM;
-        }
-        email->data_v = (char *)x;
+    /* make more room if there isn't enough for this line of data */
+    if (total < email->data_c + data_len) {
+        while (total < email->data_c + data_len) total *= 2;
+        if (total > MAIL_MAX_DATA_C) total = MAIL_MAX_DATA_C;
+
+        if (!(x = realloc(email->data_v, total))) return MAIL_ERROR_OOM;
+        email->data_v = x;
+        email->extra.data_total_len = total;
     }
 
     /* copy data over */

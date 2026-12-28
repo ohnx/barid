@@ -24,12 +24,19 @@
 #define MAIL_MAX_RCPT           100
 #endif
 
-/* max length of an email (in bytes) - default is 16777216 B (16 MiB) */
+/* max length of an email (in bytes) - default is 37748736 B (36 MiB), which is
+ * enough for 25 MB of attachments: base64 makes about 36 MB of those */
 #ifndef MAIL_MAX_DATA_C
-#define MAIL_MAX_DATA_C         16777216
+#define MAIL_MAX_DATA_C         37748736
 #endif
 
-/* buffer for a single line of input from a client */
+/* buffer for the input from a client, which has to hold a whole line (RFC 5321
+ * allows lines of 1000 bytes, but not every mail keeps to that) */
+#ifndef LINEBUF
+#define LINEBUF                 65536
+#endif
+
+/* buffer for a command to the server that mails are forwarded to, or its reply */
 #ifndef LARGEBUF
 #define LARGEBUF                4096
 #endif
@@ -126,7 +133,7 @@ struct client {
     /* how many bytes of the input buffer have already been used */
     unsigned int bio;
     /* input buffer */
-    unsigned char buf[LARGEBUF];
+    unsigned char buf[LINEBUF];
 };
 
 /* this struct holds internal info for mails */
