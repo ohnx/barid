@@ -16,8 +16,9 @@
  *   bit 0     restrict accounts to "alice bob postmaster" (default "*")
  *   bit 1     accept every domain, "*" (default "example.com example.net")
  *   bit 2     offer STARTTLS
- *   bits 3-5  write the first 200 chunks of the input 1, 2, 3, 7, 64, 1000 or
- *             4096 bytes at a time, to vary read() boundaries (0: all at once)
+ *   bits 3-5  write the first 200 chunks of the input 1, 2, 3, 7, 64 or 1000
+ *             bytes at a time, or one line at a time, to vary read() boundaries
+ *             (0: all at once)
  *   bit 6     mailbox writes fail
  *   bit 7     forward mails to another server. It says no to names, addresses
  *             and mails that start with an 'x', and hangs up if it is a 'z'
@@ -223,11 +224,16 @@ static void pump(void) {
     if (!closed && tls.off < tls.len) FAIL("%zu bytes of a TLS record left unread", tls.len - tls.off);
 }
 
+/* a chunk size: one line at a time, like most clients do. what barid finds behind
+ * a line in its buffer is then left over from earlier ones */
+#define A_LINE ((size_t)-1)
+
 /* run a session, and return everything that came out of it */
 static char *run(const char *data, size_t size, size_t chunk, size_t *len) {
     struct epoll_event evt = {0};
     struct pollfd pfd;
     struct client *c;
+    const char *eol;
     size_t off, n, i;
     ssize_t w;
     char *res;
@@ -251,7 +257,11 @@ static char *run(const char *data, size_t size, size_t chunk, size_t *len) {
     pump();
 
     for (off = 0; off < size && !closed; off += w) {
-        n = chunk && chunk < size - off && left-- > 0 ? chunk : size - off;
+        n = size - off;
+        if (chunk && left-- > 0) {
+            if (chunk == A_LINE) n = (eol = memmem(data + off, n, "\r\n", 2)) ? (size_t)(eol + 2 - data) - off : n;
+            else if (chunk < n) n = chunk;
+        }
         /* clients wait for the reply to STARTTLS (what they send before that
          * is thrown away, so it would depend on the chunks) */
         for (i = 1; i < n; i++)
@@ -519,7 +529,7 @@ int LLVMFuzzerInitialize(int *argc, char ***argv) {
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *in, size_t size) {
-    static const size_t chunks[8] = {0, 1, 2, 3, 7, 64, 1000, 4096};
+    static const size_t chunks[8] = {0, 1, 2, 3, 7, 64, 1000, A_LINE};
     const char *data;
     char *copy, *a, *b;
     size_t alen, blen;
