@@ -5,50 +5,33 @@
                       /_.___/\__,_/_/  /_/\__,_/   
                                                    
 
-barid is a simple mail server written in C for Linux. barid is *not* a relaying
-server; the intention is for barid to be run on a computer and receive mail
-from other Mail Transfer Agents (MTA's).
+barid is a simple mail server written in C for Linux.
 
 barid is multi-threaded, can receive secured email using STARTTLS, supports
 checking SPF records to verify senders, and is 100% IPv6-compatible. barid
 stores received mails in the Mbox format, or passes them on to a mail server
 behind it. Other methods are planned for in the future(tm).
 
-To build it, run `make` in a git clone. That also gets and builds the libraries
-that barid uses, and needs git, a C compiler, perl, and Python 3 with jinja2 and
-jsonschema (on Debian and Ubuntu: git build-essential python3-jinja2
-python3-jsonschema).
+Prerequisites for building include git, a C compiler, perl, Python 3 with jinja2
+and jsonschema packages, an internet connection, and a $TMPDIR with executable
+files (on Debian, to get the packages, run apt-get install git build-essential
+python3-jinja2 python3-jsonschema). To build barid, run `make`.
 
-Mailboxes are written to files in the directory barid is started in, named
-after the recipient's account (the part of the address before any '+', which
-must be 1-64 letters, digits, '.', '_' or '-' and start with a letter or
-digit). Run barid in a directory of its own, ideally with an explicit list of
-accounts in barid.ini, and set `user` if it is started as root.
+In Mbox mode, mailboxes are written to files in the directory barid is started
+in, named after the recipient's account (the part of the address before any '+',
+which must be 1-64 letters, digits, '.', '_' or '-' and start with a letter or
+digit).
 
-With `mode = forward`, barid stores nothing. It passes each mail for its domains
-on to the server set in [forward] while the client waits, and tells the client
-what that server answers. So that server decides which recipients exist and
-which mails it takes. If it is down or too slow, the client is told to try again
-later. There is no encryption and no login between the two, so keep them on the
-same computer, or in a private network such as a VPN.
-
-To put barid in front of another mail server:
-
-- Give that server an SMTP listener that only barid can reach: on 127.0.0.1 if
-  both run on the same computer, or else on its address in the private network.
-  The MX record of the domain has to lead to barid, on port 25.
-- Make that listener accept the PROXY protocol (version 1) from the address that
-  barid connects from. barid starts each connection with a PROXY line, so that
-  the server sees the address of the client.
-- Set `mode = forward` in barid.ini, and the address of the listener in
-  [forward]. If the server checks SPF itself, consider `enable_spf = false`:
-  barid refuses all mail that doesn't pass.
+In forward mode, barid passes each mail for its domains on to the server set
+in [forward], along with information on the original client using the PROXY
+command, and tells the client what that server answers. If there is some
+communication issue, the client is told to 451 try again later. No encryption or
+login is supported on the downstream server connection.
 
 STARTTLS needs a certificate with an RSA or P-384 key (see [ssl] in barid.ini).
 barid speaks TLS 1.2, only with AES-256-GCM and key exchange over P-384 (or over
-X25519, if the client doesn't have P-384), and compiles nothing else of mbed TLS
-(see dist/barid_tls_config.h). A client that can't do these gets no STARTTLS,
-and barid logs its address; such clients are rare and mostly very old.
+X25519, if the client doesn't have P-384). This setup should cover most modern
+MTAs.
 
-test/forward.py tests forwarding with a fake server, and TLS. Fuzzing harnesses
-are in fuzz/ (see fuzz/README.md).
+Some tests are included, too, in the test/ directory, and a harness for fuzzing
+is included in the fuzz/ directory.
