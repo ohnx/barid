@@ -171,6 +171,6 @@ struct mail {
 };
 
 /* version string */
-#define MAILVER "barid v1.2.4f"
+#define MAILVER "barid v2.0.0a"
 
 #endif /* __COMMON_H_INC */
